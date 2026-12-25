@@ -1,0 +1,4 @@
+interface:
+  display_name: "双站速读"
+  short_description: "搜索小红书和知乎，按主题推荐带原文与评论覆盖情况的阅读清单"
+  default_prompt: "请用 $social-quick 检索小红书和知乎，推荐最多十篇值得读的内容。"

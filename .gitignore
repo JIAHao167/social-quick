@@ -1,0 +1,10 @@
+social-quick-results/
+node_modules/
+.env
+.env.*
+*.log
+*.sqlite*
+*.db
+*.zip
+.DS_Store
+Thumbs.db
