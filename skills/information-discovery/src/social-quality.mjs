@@ -126,7 +126,7 @@ function commentEffect(reply) {
   return type === 'addition' ? 2 : 1;
 }
 
-export function reviewedTop(plan, picks, reads, input) {
+export function reviewedTop(plan, picks, reads, input, limit = 10) {
   const entries = validateReview(input, reads);
   const options = [];
   entries.forEach((entry, i) => {
@@ -165,7 +165,7 @@ export function reviewedTop(plan, picks, reads, input) {
   });
   const result = [],
     seen = new Set();
-  while (options.length && result.length < 10) {
+  while (options.length && result.length < limit) {
     const covered = (o) => result.filter((x) => x.keyword === o.keyword).length;
     const leastCovered = Math.min(...options.map(covered));
     const score = (o) => {

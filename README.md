@@ -45,6 +45,14 @@ node "skills/information-discovery/scripts/social-personal.mjs" --plan master tr
 
 若要排除上次推荐过的文章，在请求中说明要参考哪一批结果。v3 可在命令末尾加 `--exclude PATH`，从本机 JSON 数组读取最多 1000 个规范化的两站原帖链接。预览中的 `excludeCount` 只显示排除清单的数量，历史清单不会发给网站。v1、v2 存档仍可使用原目录和 `--check` 复核。
 
+### 让同主题的推荐逐渐贴合你的兴趣
+
+在聊天中说“收藏本次第 2 篇，认可第 4 篇，跳过第 6 篇，以后优先近年的案例”，或说“打开这份阅读单的反馈面板”。反馈只影响本机同主题的推荐，不操作网站账号。支持个性化申博 v3 和普通双站核读 v5。
+
+收藏会比认可提供更强的偏好信号。跳过会移除该篇，单次跳过不会降低整个方向的权重。可以说“撤销这篇的标记”“暂停本主题学习”或“清空本主题反馈”。普通未读、停留时长和未回复都不参与学习。近期优先仅根据已核实的案例年份生效。旧资料可以保留在收藏里，时效性较弱的政策经验会降低优先级。
+
+有有效偏好时，未来批次会自动生成 `for-you.html`，并保留 `reading-list.html` 对照。反馈保存在用户主目录下的 `.cache/information-discovery/social-feedback-v1.sqlite`，不会上传。浏览器按钮、命令行和适用范围见[阅读反馈](skills/information-discovery/references/reading-feedback.md)。
+
 ### 深读与普通推荐
 
 ```text

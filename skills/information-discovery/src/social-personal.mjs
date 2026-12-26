@@ -486,16 +486,20 @@ export async function replay(run) {
 
 // Use a replayed run only. Reuse the same eligibility and de-duplication
 // decisions over the full list, leaving the frozen reading list untouched.
-export function leadsToVerify(run) {
+export function rankedPool(run) {
   if (run.version !== 3) return [];
   const profile = profileOf(run.args);
-  if (!profile.ra) return [];
   const picks = run.events.filter(e => e.type === 'search').flatMap(e => e.picks);
   const items = run.events.filter(e => e.type === 'read').map(({ route, read }, i) => ({
     pick: picks[i], read, platform: run.menu[route].platform, campus: run.menu[route].purpose === 'campus',
   }));
   const rows = verifiedRows(profile, items, run.reviews);
-  return rankPersonal(profile, rows, rows.length, run.rankRevision)
+  return rankPersonal(profile, rows, rows.length, run.rankRevision);
+}
+
+export function leadsToVerify(run) {
+  if (run.version !== 3 || !profileOf(run.args).ra) return [];
+  return rankedPool(run)
     .slice(run.recommendations.length)
     .filter(r => r.kind === 'lab' && r.field >= 2 && r.action >= 2 &&
       (r.fit === 'uncertain' || r.availability === 'unknown'))

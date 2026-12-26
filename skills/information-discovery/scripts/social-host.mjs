@@ -113,6 +113,14 @@ try {
   const html = quickHTML(run);
   save('run.json', JSON.stringify(run, null, 2));
   save('reading-list.html', html);
+  if (run.version === 3 || (run.session?.mode === 'quick_browser' && run.session.decisions)) {
+    try {
+      const { autoReadingList } = await import('../src/social-learning.mjs');
+      autoReadingList(run, save);
+    } catch {
+      console.error('Feedback unavailable. Original list preserved. Check with social-learning.mjs --show.');
+    }
+  }
   complete = html;
   console.log('Complete', run.recommendations.length);
 } catch {
