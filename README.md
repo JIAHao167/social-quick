@@ -25,6 +25,14 @@ $skill-installer 请从 https://github.com/JIAHao167/social-quick/tree/main/skil
 
 ## 2. 发一句话试用
 
+### 个性化申博与科研实习
+
+```text
+$information-discovery 我读计算机硕士，研究视觉和机器学习，目标美国和加拿大博士。请搜知乎和小红书，补查科研实习，推荐最多十篇并给出下学期准备计划。
+```
+
+Skill 会根据已知的学位阶段、研究方向、目标地区选择检索词，视已读内容补查，再由当前 Codex 阅读、核对短引文并排序。只发送公开类别关键词。支持 11 类方向、9 个地区，每次最多选 3 个方向和 4 个地区。一次任务最多搜索 9 次、选读 28 篇，评论只抽取页面可见样本。依赖已登录的宿主浏览器，遇到验证会停止对应来源。没有足够证据时少推荐。结果保存在工作目录的 `social-quick-results/`，不会自动订阅或投递申请。详见[工作流程](skills/information-discovery/references/personal-search.md)。
+
 ### 深读与普通推荐
 
 ```text
