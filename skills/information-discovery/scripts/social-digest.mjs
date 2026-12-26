@@ -16,7 +16,7 @@ const usage={
   sample:{title:'研究动态',keywords:['robotics','机器人'],kinds:['articles','authors'],frequency:'weekly',weekday:1,at:'09:00',limit:5},
   academicSample:{title:'机器人学习',keywords:['robot learning','lerobot'],academic:[{"source":"arxiv","query":"robot learning","categories":["cs.RO"]},{"source":"github","query":"robot learning"},{"source":"github","repo":"huggingface/lerobot"}]},
   commands:['--discover JSON','--preview JSON','--propose JSON','--edit ID JSON','--list','--show ID','--activate ID APPROVAL',
-    '--run ID','--browser-claim ID','--browser-finish RUN SESSION_NAME_OR_blocked','--tick [ID]','--watch [seconds]','--unread','--mark-read RUN','--history ID','--inbox RUN','--receipt RUN','--notify RUN','--hide RUN RANK','--unhide RUN RANK',
+    '--run ID','--browser-claim ID','--browser-finish RUN SESSION_NAME_OR_blocked','--tick [ID]','--tick-rev ID REV','--watch [seconds]','--unread','--mark-read RUN','--history ID','--inbox RUN','--receipt RUN','--notify RUN','--hide RUN RANK','--unhide RUN RANK',
     '--pause ID','--resume ID APPROVAL','--cancel ID']
 };
 function profile(arg) {
@@ -41,7 +41,7 @@ function publish(result,html) {
 async function main() {
   if(!action || action==='--help') return print(usage);
   const arity={'--discover':1,'--preview':1,'--propose':1,'--edit':2,'--list':0,'--show':1,'--activate':2,
-    '--run':1,'--browser-claim':1,'--browser-finish':2,'--tick':first===undefined?0:1,'--watch':first===undefined?0:1,'--unread':0,'--mark-read':1,'--history':1,'--inbox':1,'--receipt':1,'--notify':1,'--hide':2,'--unhide':2,
+    '--run':1,'--browser-claim':1,'--browser-finish':2,'--tick-rev':2,'--tick':first===undefined?0:1,'--watch':first===undefined?0:1,'--unread':0,'--mark-read':1,'--history':1,'--inbox':1,'--receipt':1,'--notify':1,'--hide':2,'--unhide':2,
     '--pause':1,'--resume':2,'--cancel':1};
   requireDigest(Object.hasOwn(arity,action) && !extra.length && process.argv.length===3+arity[action],'invalid_command');
   mkdirSync(sourceRoot,{recursive:true,mode:0o700});
@@ -71,6 +71,10 @@ async function main() {
     if(action==='--browser-claim') return print(store.browserClaim(first));
     if(action==='--browser-finish') return print(publish(store.browserFinish(first,second)));
     if(action==='--run') return print(publish(await store.run(first)));
+    if(action==='--tick-rev') {
+      requireDigest(/^[1-9]\d{0,9}$/.test(second),'invalid_revision');
+      return print((await store.tick({id:first,expectedRev:Number(second)})).map(r=>publish(r)));
+    }
     if(action==='--tick') return print((await store.tick({id:first})).map(r=>publish(r)));
     if(action==='--watch') {
       const controller=new AbortController(), {signal}=controller;

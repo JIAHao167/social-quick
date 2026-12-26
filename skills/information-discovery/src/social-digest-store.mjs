@@ -1,4 +1,5 @@
-import {providerGate,readResearch,researchError,researchStatus,reviewResearch} from './discovery-research.mjs';
+import {reviewPapers} from './discovery-code.mjs';
+import {readCode,failureDetails,providerGate,readResearch,researchError,researchStatus,reviewResearch} from './discovery-research.mjs';
 import {DatabaseSync} from 'node:sqlite';
 import {randomUUID} from 'node:crypto';
 import {mkdirSync,lstatSync} from 'node:fs';
@@ -14,7 +15,8 @@ const terms={costCny:0,delivery:'local_inbox',network:'reviewed_feeds_only',auto
 const termsFor=profile=>profile.browserTopic ? {...terms,network:'authorized_browser_host',platforms:['xiaohongshu','zhihu'],
   runner:'browser_host',maxSessionsPerSlot:1,maxReadsPerSlot:16} : profile.academic?.length ? {...terms,runner:'watch_or_tick',
     network:profile.feeds.length?'public_academic_and_reviewed_feeds':'public_academic_api',
-    maxRequestsPerSlot:profile.academic.length+profile.feeds.length,anonymous:true}
+    maxRequestsPerSlot:profile.academic.length+profile.feeds.length+2*(profile.codeChecks??0),anonymous:true,
+    ...(profile.codeChecks?{githubReadmeChecks:profile.codeChecks}:{})}
     : {...terms,runner:'watch_or_tick'};
 const localIssues={
   input_limit:'已达本地读取上限，本轮可能不完整',input_unavailable:'本地记录不可用',
@@ -38,14 +40,19 @@ export function previewDigest(root,input,now=Date.now()) {
   return {profile,terms:termsFor(profile),ifActivatedNextAt:nextDigest(profile,now),report};
 }
 
-async function readRoute({spec,url},fetchResearch,fetchFeed,signal) {
-  if(spec) return fetchResearch(spec,{signal});
+function annotate(input,rows,spec,extra={}) {
+  const status={...researchStatus(rows,spec),...extra};
+  input.sources.push(status);
+  if(status.access==='stale_cache')input.issues.push('arXiv 暂不可用，展示上次读取的历史快照（'+status.observedAt+'），无法判断新动态');
+}
+async function readRoute({spec,url},fetchResearch,fetchFeed,signal,beforeGet) {
+  if(spec) return fetchResearch(spec,{signal,beforeGet});
   const read=()=>fetchFeed(url,{signal});
   return new URL(url).hostname==='rss.arxiv.org' && fetchFeed===readDigestFeed ? providerGate('arxiv',read) : read();
 }
 
 // Standalone public search does not open the subscription store or mark items seen.
-export async function discoverResearch(input,{fetchResearch=readResearch,clock=Date.now,signal}={}) {
+export async function discoverResearch(input,{fetchResearch=readResearch,fetchCode=readCode,clock=Date.now,signal}={}) {
   const profile=digestProfile(input);
   requireDigest(profile.academic?.length && !profile.feeds.length && !profile.kinds.length,'academic_only');
   const items=[],sources=[],issues=[];
@@ -53,20 +60,23 @@ export async function discoverResearch(input,{fetchResearch=readResearch,clock=D
     const {spec,url}=route;
     try {
       const rows=await readRoute(route,fetchResearch,null,signal);
-      sources.push(researchStatus(rows,spec));
+      annotate({sources,issues},rows,spec);
       items.push(...rows);
     } catch(e){
       const error=researchError(e);
-      sources.push({...researchStatus([],spec),error});
+      sources.push({...researchStatus([],spec),...failureDetails(e)});
       issues.push(new URL(url).hostname+' 读取失败（'+error+'），本轮不重试');
     }
   }
-  const {report}=selectDigest(profile,items,{now:clock(),mode:'discovery',issues,success:sources.some(r=>!r.error)});
+  const success=sources.some(r=>!r.error||r.access==='stale_cache');
+  await reviewPapers(profile,{items,sources,issues},{clock,signal,fetchCode});
+  const {report}=selectDigest(profile,items,{now:clock(),mode:'discovery',issues,success});
+  report.sources=sources;
   for(const item of report.picks)item.change=null;
   return {sources,report};
 }
 
-export function openDigest({directory,sourceRoot,clock=Date.now,local=importDigestItems,fetchFeed=readDigestFeed,fetchResearch=readResearch}) {
+export function openDigest({directory,sourceRoot,clock=Date.now,local=importDigestItems,fetchFeed=readDigestFeed,fetchResearch=readResearch,fetchCode=readCode}) {
   mkdirSync(directory,{recursive:true,mode:0o700});
   const path=join(directory,'subscriptions.sqlite');
   requireDigest(lstatSync(directory).isDirectory() && (!lstatSync(path,{throwIfNoEntry:false}) || lstatSync(path).isFile()),'unsafe_directory');
@@ -168,14 +178,16 @@ export function openDigest({directory,sourceRoot,clock=Date.now,local=importDige
     expireOnce(now);
     exec("UPDATE runs SET state='interrupted',finished=? WHERE state='running' AND started<=CASE WHEN mode='browser' THEN ? ELSE ? END",iso(now),iso(now-browserWindowMs),iso(now-300000));
   }
-  function claim(id,mode) {
+  function claim(id,mode,expectedRev) {
     return tx(()=>{
       const now=clock();
       expire(now);
       const row=get(id);
+      if(expectedRev!==undefined)requireDigest(row.rev===expectedRev,'plan_changed');
       const scheduled=mode!=='manual';
       const profile=digestProfile(JSON.parse(row.profile));
       requireDigest(Boolean(profile.browserTopic)===(mode==='browser'),'wrong_runner');
+      requireDigest(profile.frequency!=='once' || scheduled,'wrong_runner');
       if (scheduled && (row.state!=='active'||!row.due||row.due>iso(now))) return null;
       requireDigest(row.state==='active','not_active');
       if (one("SELECT 1 FROM runs WHERE id=? AND state='running'",id)) {
@@ -192,8 +204,9 @@ export function openDigest({directory,sourceRoot,clock=Date.now,local=importDige
   }
   function reserve(job,source) {
     return tx(()=>{
-      if (!current(job)) return 'stopped';
       const now=clock();
+      expireOnce(now,job.id);
+      if (!current(job)) return 'stopped';
       if (spent(job.id,now)>=job.profile.monthlyRequests) return 'monthly_budget';
       if (one('SELECT 1 FROM requests WHERE source=? AND at>?',source,now-60000)) return 'cooldown';
       // Count attempts, including failed or interrupted I/O. No automatic retry.
@@ -201,13 +214,18 @@ export function openDigest({directory,sourceRoot,clock=Date.now,local=importDige
       return null;
     });
   }
-  function finish(job,input) {
-    return tx(()=>{
-      const {run,id,profile,mode,due}=job,now=clock();
-      expire(now);
-      if(!current(job)) return {run,id,state:one('SELECT state FROM runs WHERE run=?',run).state};
-      const seen=new Map(),hidden=new Set(all('SELECT url FROM hidden WHERE id=?',id).map(x=>x.url));
-      for(const row of all('SELECT url,version,observed FROM seen WHERE id=?',id)) {
+  function permit(job,url){
+    const reason=reserve(job,url);
+    if(reason==='stopped')requireDigest(false,'stopped');
+    if(reason)throw Object.assign(Error('request_blocked'),{code:'source_'+reason});
+  }
+  function setResult(job,url,result){
+    exec('UPDATE requests SET result=? WHERE run=? AND source=?',result,job.run,url);
+  }
+  function exclusionInfo(id,profile) {
+    const seen=new Map(),hidden=new Set(all('SELECT url FROM hidden WHERE id=?',id).map(x=>x.url));
+
+    for(const row of all('SELECT url,version,observed FROM seen WHERE id=?',id)) {
         if(!seen.has(row.url)) seen.set(row.url,{versions:new Set(),last:0});
         const history=seen.get(row.url);
         history.versions.add(row.version);
@@ -216,6 +234,14 @@ export function openDigest({directory,sourceRoot,clock=Date.now,local=importDige
       if(profile.academic) for(const {url,version} of all('SELECT url,version FROM paper_versions WHERE id=?',id)) {
         if(seen.has(url))seen.get(url).paperVersion=version;
       }
+    return {seen,hidden};
+  }
+  function finish(job,input) {
+    return tx(()=>{
+      const {run,id,profile,mode,due}=job,now=clock();
+      expire(now);
+      if(!current(job)) return {run,id,state:one('SELECT state FROM runs WHERE run=?',run).state};
+      const {seen,hidden}=exclusionInfo(id,profile);
       const {report,chosen,backlog}=selectDigest(profile,input.items.concat(job.backlog),{
         now,mode,nextAt:due,seen,hidden,issues:input.issues,success:input.success || !!job.backlog.length
       });
@@ -233,9 +259,9 @@ export function openDigest({directory,sourceRoot,clock=Date.now,local=importDige
       return {id,run,state:report.status,report};
     });
   }
-  async function run(id,mode='manual',{signal}={},round=null) {
+  async function run(id,mode='manual',{signal,expectedRev}={},round=null) {
     requireDigest(['manual','scheduled'].includes(mode),'invalid_mode');
-    const job=claim(id,mode);
+    const job=claim(id,mode,expectedRev);
     if(!job) return null;
     try {
       const input=collect(sourceRoot,job.profile,local);
@@ -243,15 +269,18 @@ export function openDigest({directory,sourceRoot,clock=Date.now,local=importDige
       const routes=[...job.profile.feeds.map(url=>({url})),...reviewResearch(job.profile.academic??[])];
       for(const route of routes) {
         const {url,spec}=route;
+        if(!current(job))break;
         if(signal?.aborted) throw Error('aborted');
-        if (round?.has(url)) {
+        const routeKey=(spec?'academic:':'feed:')+url;
+        if (round?.has(routeKey)) {
           if (!current(job)) break;
-          if(spec)input.sources.push({...researchStatus(round.get(url),spec),shared:true});
-          input.items.push(...round.get(url));
+          if(spec)annotate(input,round.get(routeKey),spec,{shared:true});
+          input.items.push(...round.get(routeKey));
           input.success=true;
           continue;
         }
-        const problem=reserve(job,url);
+        const deferred=spec && fetchResearch===readResearch;
+        const problem=deferred?null:reserve(job,url);
         if(problem==='stopped') break;
         const domain=new URL(url).hostname;
         if(problem) {
@@ -259,19 +288,25 @@ export function openDigest({directory,sourceRoot,clock=Date.now,local=importDige
           input.issues.push(domain+(problem==='monthly_budget'?' 本月请求额度已用完':' 处于冷却期，未再次请求'));
           continue;
         }
-        let result='ok';
+        let result='ok',reserved=!deferred;
         try {
-          const rows=await readRoute(route,fetchResearch,fetchFeed,signal);
-          if(spec)input.sources.push(researchStatus(rows,spec));
-          round?.set(url,rows);
+          const rows=await readRoute(route,fetchResearch,fetchFeed,signal,deferred?()=>{permit(job,url);reserved=true;}:undefined);
+          if(spec)annotate(input,rows,spec);
+          if(rows.access?.error)result=rows.access.error;
+          round?.set(routeKey,rows);
           input.items.push(...rows);
           input.success=true;
         } catch(e) {
+          if(e?.digestError==='stopped')break;
           result=/^(source_[a-z_]{1,30}|feed_parser_unavailable)$/.test(e?.code) ? e.code : 'read_failed';
-          if(spec)input.sources.push({...researchStatus([],spec),error:result});
+          if(spec)input.sources.push({...researchStatus([],spec),...failureDetails(e)});
           input.issues.push(domain+' 读取失败（'+result+'），本轮不重试');
         }
-        exec('UPDATE requests SET result=? WHERE run=? AND source=?',result,job.run,url);
+        if(reserved)setResult(job,url,result);
+      }
+      if(job.profile.academic && current(job)){
+        await reviewPapers(job.profile,input,{clock,signal,fetchCode,...exclusionInfo(job.id,job.profile),
+          beforeGet:url=>permit(job,url),afterGet:(url,result)=>setResult(job,url,result)});
       }
       if(signal?.aborted) throw Error('aborted');
       return finish(job,input);

@@ -33,6 +33,48 @@ function publicLink(raw) {
   return url;
 }
 
+function evidenceCard(item,render){
+  const a=item.assessment;
+  if(!a || item.academic?.type!=='paper')return '';
+  const {innovation:p,reproduction:r}=a;
+  const checkLabel={outside_budget:'本篇未进入本轮代码核对名额',not_requested:'本次未请求额外代码核对',no_unique_repo:'检索后未锁定唯一仓库',unsupported_id:'当前编号格式不支持补查',cooldown:'检索处于冷却期',unavailable:'代码来源不可用',readme:'已读仓库 README'}[a.checkStatus];
+  const repo=publicLink(a.repoUrl);
+  const valid=repo?.hostname==='github.com' && repo.pathname==='/'+a.repo;
+  const link=valid?'<a href="'+esc(repo.href)+'" target="_blank" rel="noopener noreferrer">'+esc(a.repo)+' ↗</a>':'';
+  const origin=publicLink(item.academic.indexUrl);
+  const series=origin?.hostname==='openalex.org'?'<a href="'+esc(origin.href)+'" target="_blank" rel="noopener noreferrer">OpenAlex 条目 ↗</a>':'';
+  const sha=valid && /^[a-f0-9]{40}$/i.test(a.readmeSha??'')?'<small>README · '+esc(a.readmeSha.slice(0,9))+' · '+render(a.readmeCapturedAt,'时间未知')+'</small>':'';
+  const note=x=>x?'<p class="fragment">'+esc(x)+'</p>':'';
+  const observations=Object.entries(r.quotes??{}).filter(([k])=>r.signals.includes(k));
+  return '<section class="evidence" aria-label="研究证据"><div class="row"><strong>创新线索 · '+esc(p.level)+'</strong>'+series+'</div>'+
+    '<p>'+esc(p.reason)+'</p>'+note(p.quote)+note(p.comparisonQuote)+
+    '<div class="row"><strong>代码关联 · '+(a.bound?'仓库与论文相符':link?'候选待核':'证据不足')+'</strong>'+link+'</div>'+
+    '<p>'+(checkLabel?esc(checkLabel)+'。':'')+esc(a.linkReason)+'</p>'+sha+
+    '<div class="row"><strong>复现准备 · '+esc(r.level)+'</strong></div>'+
+    (r.signals.length?'<p>有依据的步骤　'+esc(r.signals.join('、'))+'</p>':'')+
+    (r.missing.length?'<p>待核对　'+esc(r.missing.join('、'))+'</p>':'')+
+    '<p>'+esc(r.reason)+'</p>'+
+    ((r.flags??[]).length?'<details><summary>摘要中需核实的实验条件 · '+esc(r.flags.map(f=>f.label).join('、'))+'</summary>'+
+      r.flags.map(f=>'<small>'+esc(f.label)+'</small>'+note(f.quote)+'<p>'+esc(f.action)+'</p>').join('')+'</details>':'')+
+    (r.nextStep?'<p class="why"><strong>复现第一步</strong>'+esc(r.nextStep)+'</p>':'')+
+    (observations.length?'<details><summary>核对 README 片段</summary>'+observations.map(([k,q])=>'<small>'+esc(k)+'</small>'+note(q)).join('')+'</details>':'')+
+    '</section>';
+}
+function sourceOverview(report,render){
+  const labels={arxiv:'arXiv',github:'GitHub',openalex:'OpenAlex'};
+  if(!report.sources?.length)return '';
+  const rows=report.sources.map(s=>{
+    const name=labels[s.source]??'来源';
+    const detail=s.mode==='verification'?'检查 '+s.count+' 篇 · 读到 '+(s.received??0)+' 份 README · 确认关联 '+s.bound+' 篇':
+      (s.mode==='category'?'分类公告':s.mode==='releases'?'版本发布':s.query||'检索')+' · '+(s.error&&s.access!=='stale_cache'?'未完成':s.count+' 条');
+    const mode=s.access==='cache'?'24 小时内缓存':s.access==='stale_cache'?'历史快照':s.access==='live'?'在线读取':'';
+    const next=s.retryAt?' · 下次可尝试时间 '+render(s.retryAt,'待定'):'';
+    return '<li><strong>'+esc(name)+'</strong>　'+esc(detail)+(mode?' · '+mode:'')+
+      (s.observedAt?' · '+render(s.observedAt,'待核'):'')+(s.error?' · '+esc(s.error):'')+next+'</li>';
+  });
+  return '<section class="source-list"><h2>本期检索范围</h2><ul>'+rows.join('')+'</ul></section>';
+}
+
 function entry(item, index, render, single) {
   const num = pad(index+1);
   const title = esc(item.title || '无标题条目');
@@ -48,7 +90,8 @@ function entry(item, index, render, single) {
   const change = single?'本次命中':item.change==='first'?'本订阅首见':item.change==='updated'?'记录有变':'变化待核';
   const updated = item.change==='updated'?' update':'';
   const source = [item.source, item.author].filter(Boolean).map(esc).join(' · ');
-  const published = render(item.publishedAt, '');
+  const indexed=a?.provider==='openalex';
+  const published = render(indexed?item.publishedAt?.slice(0,10):item.publishedAt, '');
   const captured = render(item.capturedAt, '');
   const deadline = item.deadline ? `<span class="due">原公告截止　${render(item.deadline,'待核实')}</span>` : '';
   const jump = `<li><a href="#pick-${num}"><b>${num}</b><span>${title}</span></a></li>`;
@@ -64,9 +107,10 @@ function entry(item, index, render, single) {
   <p class="why"><strong>推荐理由</strong>${esc(item.reason || '推荐依据待补充')}</p>
   ${item.summary?`<p>${esc(item.summary)}</p>`:''}
   ${item.quote && !item.summary?.startsWith(item.quote)?`<blockquote><small>${feed?'订阅源摘录':'记录摘录'}</small>${esc(item.quote)}</blockquote>`:''}
+  ${evidenceCard(item,render)}
   <div class="scope">
     <span>阅读范围　${esc(item.coverage || '未标明')}</span>
-    <span>${published?(announcement?'分类公告　':a?.type==='repository'?'创建　':'发布　')+published:'发布时间未知'}</span>
+    <span>${published?(indexed?'索引出版日　':announcement?'分类公告　':a?.type==='repository'?'创建　':'发布　')+published:'发布时间未知'}</span>
     ${effective?'<span>'+(a.type==='paper'?'论文更新':'仓库推送')+'　'+render(effective,'时间未知')+'</span>':''}
     <span>${captured?'采集　'+captured:'采集时间未知'}</span>
   </div>
@@ -123,6 +167,12 @@ blockquote small{display:block;margin-bottom:3px}
 .scope{display:flex;flex-wrap:wrap;gap:3px 18px;margin:18px 0 14px}
 .actions{border-top:1px solid var(--line);padding-top:13px;justify-content:space-between}
 .origin{font-weight:650}
+.source-list{padding:2px 4px 16px;margin-bottom:16px;border-bottom:1px solid var(--line)}
+.source-list h2{font-size:18px}.source-list ul{margin:7px 0 0;padding-left:20px;color:var(--muted);font-size:14px}
+.evidence{border-top:1px solid var(--line);margin-top:18px;font-size:15px}
+.evidence .row{margin-top:15px;color:var(--teal);font-size:15px}
+.evidence .fragment{font:15px/1.6 Georgia,serif;padding-left:12px;border-left:2px solid var(--line);margin:8px 0}
+.evidence details{margin-top:8px}.evidence summary{cursor:pointer;color:var(--teal)}
 footer{border-top:1px solid var(--line);padding-top:16px;margin-top:10px}
 footer p+p,.empty p{margin-top:6px}
 @media(max-width:800px){
@@ -186,6 +236,7 @@ export function digestHTML(report) {
   ${(report.notes || []).map(note=>'<p>'+esc(note)+'</p>').join('')}
 </header>
 ${issues.length || status !== 'ok' ? `<aside><strong>${warning}</strong>${issues.length ? `<ul>${issues.map(issue => `<li>${esc(issue)}</li>`).join('')}</ul>` : ''}</aside>` : ''}
+${sourceOverview(report,render)}
 ${entries.length ? `<div class="grid">
   <nav aria-label="本期目录"><h2>本期目录</h2><ol>${entries.map(row => row.jump).join('')}</ol></nav>
   <section aria-label="推荐条目">${entries.map(row => row.card).join('\n')}</section>

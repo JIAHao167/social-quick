@@ -1,0 +1,26 @@
+{
+  "title": "具身智能与机器人学习 · 研究简报",
+  "keywords": ["embodied ai","robot learning","robot manipulation","embodied intelligence","vision-language-action"],
+  "prefer": ["open-source","benchmark","real-world","simulation","reproducible"],
+  "academic": [
+    {
+      "source": "arxiv",
+      "category": "cs.RO"
+    },
+    {
+      "source": "openalex",
+      "query": "robot learning"
+    },
+    {
+      "source": "openalex",
+      "query": "embodied AI"
+    }
+  ],
+  "maxAgeDays": 30,
+  "limit": 5,
+  "codeChecks": 5,
+  "frequency": "weekly",
+  "weekday": 1,
+  "at": "09:00",
+  "monthlyRequests": 65
+}

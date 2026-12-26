@@ -24,10 +24,10 @@ function words(list, max=16) {
 
 export const browserWindowMs=30*60*1000;
 export function digestProfile(input) {
-  const allowed = 'title keywords requireAll exclude prefer kinds feeds academic browserTopic frequency runAt weekday at timezone limit maxAgeDays monthlyRequests'.split(' ');
+  const allowed = 'title keywords requireAll exclude prefer kinds feeds academic codeChecks browserTopic frequency runAt weekday at timezone limit maxAgeDays monthlyRequests'.split(' ');
   requireDigest(input && Object.getPrototypeOf(input)===Object.prototype && Object.keys(input).every(k=>allowed.includes(k)), 'invalid_fields');
-  const {title,keywords,requireAll=[],exclude=[],prefer=[],academic=[],kinds=academic?.length?[]:['articles'],feeds=[],frequency='weekly',
-    weekday=1,at='09:00',timezone='Asia/Shanghai',limit=5,maxAgeDays=null,monthlyRequests=academic?.length ? (feeds?.length+academic.length)*32 : feeds?.length ? 32 : 0}=input;
+  const {title,keywords,requireAll=[],exclude=[],prefer=[],academic=[],codeChecks=0,kinds=academic?.length?[]:['articles'],feeds=[],frequency='weekly',
+    weekday=1,at='09:00',timezone='Asia/Shanghai',limit=5,maxAgeDays=null,monthlyRequests=academic?.length ? Math.min(100,(feeds?.length+academic.length+codeChecks*2)*(frequency==='once'?1:32)) : feeds?.length ? 32 : 0}=input;
   const topics=words(keywords), required=words(requireAll), removed=words(exclude), selected=words(kinds,3);
   requireDigest(topics.length && ![...topics,...required].some(t=>removed.includes(t)), 'check_keywords');
   requireDigest(selected.every(k=>['articles','authors','opportunities'].includes(k)),'invalid_kind');
@@ -37,12 +37,14 @@ export function digestProfile(input) {
   let approved;
   try { approved=[...new Set(feeds.map(validateDigestFeed))]; } catch { requireDigest(false,'unapproved_feed'); }
   requireDigest(!routes.some(r=>r.provider==='arxiv') || !approved.some(url=>new URL(url).hostname==='rss.arxiv.org'),'duplicate_arxiv_source');
-  const requests=approved.length+routes.length;
+  integer(codeChecks,0,5);
+  if(codeChecks) requireDigest(!approved.length && !selected.length && routes.some(r=>r.provider==='arxiv'||r.provider==='openalex'),'invalid_code_scope');
+  const requests=approved.length+routes.length+codeChecks*2;
   requireDigest(timezone==='Asia/Shanghai','invalid_schedule');
   let schedule;
   if (frequency==='once') {
     const {runAt}=input;
-    requireDigest(Object.hasOwn(input,'browserTopic') && !Object.hasOwn(input,'weekday') && !Object.hasOwn(input,'at') &&
+    requireDigest((Object.hasOwn(input,'browserTopic') || routes.length && !selected.length && !approved.length) && !Object.hasOwn(input,'weekday') && !Object.hasOwn(input,'at') &&
       typeof runAt==='string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(runAt) &&
       Number.isFinite(Date.parse(runAt)) && new Date(runAt).toISOString()===runAt,'invalid_schedule');
     schedule={runAt};
@@ -59,7 +61,7 @@ export function digestProfile(input) {
     browser={browserTopic:topic};
   }
   return {...browser,title:clean(title,100),keywords:topics,requireAll:required,exclude:removed,prefer:words(prefer),
-    kinds:selected,feeds:approved,...(routes.length?{academic}:{}),frequency,...schedule,timezone,limit:integer(limit,1,10),
+    kinds:selected,feeds:approved,...(routes.length?{academic}:{}),...(codeChecks?{codeChecks}:{}),frequency,...schedule,timezone,limit:integer(limit,1,10),
     maxAgeDays:maxAgeDays===null ? null : integer(maxAgeDays,1,365),
     monthlyRequests:integer(monthlyRequests,requests,requests ? 100 : 0)};
 }
@@ -139,7 +141,8 @@ export function selectDigest(profile,items,{now=Date.now(),mode='preview',nextAt
     if (old) {
       counts.duplicates++;
       const revision=paper && old.item.academic?.type==='paper'
-        ? (item.academic.version??0)-(old.item.academic.version??0) ||
+        ? Number(old.item.academic.provider==='openalex')-Number(item.academic.provider==='openalex') ||
+          (item.academic.version??0)-(old.item.academic.version??0) ||
           (timestamp(item.academic.updatedAt)??0)-(timestamp(old.item.academic.updatedAt)??0) : 0;
       if (revision<0 || (!revision && (observed<old.observed || (observed===old.observed && item.quality<=old.item.quality)))) continue;
     }
@@ -162,20 +165,24 @@ export function selectDigest(profile,items,{now=Date.now(),mode='preview',nextAt
       counts.excluded++; continue;
     }
     const fingerprint=version(item), history=seen.get(url);
-    if (history && (item.academic?.version && item.academic.version<(history.paperVersion??0) || history.versions.has(fingerprint) || !observed || history.last>=observed)) {
+    if (history && (item.academic?.type==='paper' && (item.academic.version??0)<(history.paperVersion??0) || history.versions.has(fingerprint) || !observed || history.last>=observed)) {
       counts.duplicates++; continue;
     }
     const inTitle=hits.some(w=>textHit(heading,w));
     const urgent=deadline && timestamp(deadline)-now<=7*dayMs;
-    const score=Math.min(hits.length,4)*3 + (inTitle?4:0) + (priority.length?3:0) +
+    const assessment=item.academic?.type==='paper'?item.assessment:null;
+    const bonus=Number.isInteger(assessment?.bonus)?Math.max(0,Math.min(5,assessment.bonus)):0;
+    const score=bonus+Math.min(hits.length,4)*3 + (inTitle?4:0) + (priority.length?3:0) +
       Math.max(0,Math.min(1,Number(item.quality)||0))*3 + (quote?1:0) +
       (age===null?0:Math.max(0,2-age/15)) + (urgent?2:0);
     const why=[(inTitle?'标题与主题相符，':'')+'命中「'+hits.slice(0,4).join('、')+'」',
       priority.length?'符合优先项「'+priority.slice(0,2).join('、')+'」':null,
+      assessment?.innovation?.quote?'摘要提供了可核对的方法线索':null,
+      assessment?.bound && assessment.reproduction.signals.length?'仓库说明含'+assessment.reproduction.signals.join('、'):null,
       urgent?'原公告截止日临近，请回官网核实':null,
       quote?'附可核对的摘录':null].filter(Boolean).join('。')+'。';
     const summary=(body || '').replace(/\s+/g,' ').trim();
-    candidates.push({item,key:url,score,fingerprint,observed,pick:{title,url:item.url,kind:item.kind,...(item.academic?{academic:item.academic}:{}),...(item.freshBrowser?{freshBrowser:true}:{}),author,source,
+    candidates.push({item,key:url,score,fingerprint,observed,pick:{title,url:item.url,kind:item.kind,...(assessment?{assessment}:{}),...(item.academic?{academic:item.academic}:{}),...(item.freshBrowser?{freshBrowser:true}:{}),author,source,
       summary:summary.slice(0,240).toWellFormed()+(summary.length>240?'…':''),quote:quote||null,reason:why,
       change:history?'updated':'first',deadline:deadline||null,publishedAt:published===null?null:item.publishedAt,
       capturedAt:observed?item.capturedAt:null,coverage:coverageLabels[item.coverage]??item.coverage}});
