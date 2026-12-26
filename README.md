@@ -25,6 +25,18 @@ $skill-installer 请从 https://github.com/JIAHao167/social-quick/tree/main/skil
 
 ## 2. 发一句话试用
 
+### 深读与普通推荐
+
+```text
+$information-discovery 查最近 30 天具身智能与机器人学习的 5 篇论文。用 arXiv、OpenAlex 和 Codex 公开网页补检，逐篇核读正文实验和 GitHub 实现。优先基准、真机、仿真和可复现性。只查一次。
+```
+
+[正文复核流程](skills/information-discovery/references/deep-review.md)将索引与当前 Codex 的公开检索合并，按 arXiv 编号去重，核对首发日期、论文版本、对照数字和代码入口，输出 JSON 或 HTML。适合需要读论文做研究的场景。需要宿主提供网页检索和阅读能力。命令行单独运行 `--discover` 仍是快速摘要，后台订阅也不会自动扩大访问额度。
+
+普通信息推荐支持中英别名、型号区分和近重复检测。阅读时区分个人经历、实质评论、纠错和可能的推广，列出本条信息补充的细节。当资料不足时减少推荐条数。
+
+### 其他常用场景
+
 下面每行都是可直接发给 Codex 的独立请求。
 
 ```text
@@ -47,7 +59,7 @@ $information-discovery 按我提供的简历和目标入学年份重排上一批
 
 ## 3. 订阅学术动态
 
-[具身智能与机器人学习示例](skills/information-discovery/examples/embodied-research.json)同时查看 arXiv 分类公告与 OpenAlex 论文索引，再分配最多 5 个 GitHub 核对名额。每篇最多一次检索、一次 README 读取。三项来源加代码核对合计每轮最多 13 个公开请求。不想额外查代码时，设 `codeChecks` 为 0。只查 arXiv 时同时删除其他来源。
+[具身智能与机器人学习示例](skills/information-discovery/examples/embodied-research.json)同时查看 arXiv 分类公告与 OpenAlex 论文索引，再向入选论文分配最多 5 个 GitHub 核对名额。每篇最多一次检索、一次 README 读取。三项来源加代码核对合计每轮最多 13 个公开请求。不想额外查代码时，设 `codeChecks` 为 0。只查 arXiv 时同时删除其他来源。
 
 - **论文与实现**　区分摘要直链、检索候选、README 引用和明确的实现说明。未确认的仓库不计入复现评价。
 - **创新线索**　区分方法陈述和带数字的基线对比。保留可复核的原句，不承诺全球首创。

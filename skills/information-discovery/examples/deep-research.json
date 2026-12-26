@@ -1,0 +1,48 @@
+{
+  "title": "具身智能与机器人学习 · 研究简报",
+  "keywords": [
+    "robot learning",
+    "robot manipulation",
+    "embodied ai",
+    "embodied intelligence",
+    "vision-language-action",
+    "robot-use",
+    "humanoid",
+    "robot policy",
+    "robotic manipulation",
+    "robot policies",
+    "world-action",
+    "robotics",
+    "tactile sensing",
+    "robot control",
+    "robot locomotion",
+    "robot foundation"
+  ],
+  "prefer": [
+    "open-source",
+    "benchmark",
+    "real-world",
+    "simulation",
+    "reproducible"
+  ],
+  "academic": [
+    {
+      "source": "arxiv",
+      "query": "robot learning",
+      "categories": [
+        "cs.RO"
+      ]
+    },
+    {
+      "source": "openalex",
+      "query": "embodied AI"
+    },
+    {
+      "source": "openalex",
+      "query": "robot manipulation"
+    }
+  ],
+  "maxAgeDays": 30,
+  "limit": 5,
+  "codeChecks": 5
+}

@@ -86,25 +86,73 @@ export function validateReview(data, reads) {
     return entry;
   });
 }
+export const titleKey = (s) => s.normalize('NFKC').toLowerCase()
+  .replace(/(?<![a-z])c\+\+/g, 'cplusplus').replace(/(?<![a-z])c#/g, 'csharp')
+  .replace(/[^\p{L}\p{N}]/gu, '');
+function similar(a, b, threshold) {
+  if (a === b) return !!a;
+  const length = Math.min(a.length, b.length);
+  if (length < 10 || Math.max(a.length, b.length) > length * 1.35) return false;
+  if (String(a.match(/\d+/g)) !== String(b.match(/\d+/g))) return false;
+  if (a.includes(b) || b.includes(a)) return true;
+  const pairs = (s) => new Set(Array.from({ length: s.length - 1 }, (_, i) => s.slice(i, i + 2)));
+  const x = pairs(a), y = pairs(b);
+  const shared = [...x].filter((part) => y.has(part)).length;
+  return 2 * shared >= threshold * (x.size + y.size);
+}
+export const similarTitles = (a, b) => similar(titleKey(a), titleKey(b), 0.82);
+
+function repeatsEvidence(a, b, entries) {
+  if (!similarTitles(a.title, b.title)) return false;
+  const [left, right] = [a, b].map((p) => entries[p.index][2][4]);
+  // Protect contrary experiences even if the two headlines are identical.
+  const negative = /不|没|无|未|否|无法|\b(?:not|no|never|cannot)\b/i;
+  if (negative.test(left) !== negative.test(right)) return false;
+  const x = titleKey(left), y = titleKey(right);
+  if (Math.min(x.length, y.length) < 10) return titleKey(a.title) === titleKey(b.title);
+  return similar(x, y, 0.9);
+}
+
+function commentEffect(reply) {
+  if (!reply) return 0;
+  const [, type, text] = reply;
+  // Preserve corrections even when terse. A quoted question or reaction
+  // alone should not promote an item, regardless of the number of replies.
+  if (type === 'correction') return -4;
+  if (
+    /^(?:请问|求问|蹲|同问|求分享)|[?？]\s*$/.test(text.trim()) ||
+    /^(?:太棒了|谢谢|感谢|收藏|分享|支持|学习|博主|作者|干货|点赞|了)+$/.test(titleKey(text))
+  ) return 0;
+  return type === 'addition' ? 2 : 1;
+}
+
 export function reviewedTop(plan, picks, reads, input) {
   const entries = validateReview(input, reads);
   const options = [];
   entries.forEach((entry, i) => {
     if (!entry) return;
-    const [kind, depth, reason, page, , reply] = entry[2];
+    const [kind, depth, reason, page, quote, reply] = entry[2];
     if (!['firsthand', 'guide'].includes(kind) || depth < 1) return;
     const pick = picks[i],
       keyword = plan[pick.route].keyword;
     // Raw engagement and keyword counts do not decide reviewed rankings.
     const personal = kind === 'firsthand';
-    const facets = pick.intent ? aspects(pick.intent, entry[2][4]) : [];
+    // Older receipts have no rankingVersion. Leave their ranking and shape
+    // unchanged so the independent offline checker can still replay them.
+    const current = pick.rankingVersion === 2;
+    const facets = pick.intent ? aspects(pick.intent, quote, current ? 6 : 5) : [];
+    const comment = current
+      ? commentEffect(reply)
+      : reply ? { addition: 2, caveat: 1, correction: -4 }[reply[1]] : 0;
+    const duration = current && facets.includes('使用周期') && /长期|长测|耐用|用后|使用周期/.test(keyword);
     const value =
       (pick.intent
-        ? evidenceValue(pick.intent, depth, personal, entry[2][4])
-        : depth * 8 + 6 * personal) + (reply ? { addition: 2, caveat: 1, correction: -4 }[reply[1]] : 0);
+        ? evidenceValue(pick.intent, depth, personal, quote, current ? 6 : 5)
+        : depth * 8 + 6 * personal) + comment;
     options.push({
       ...pick,
       ...(pick.intent ? { facets } : {}),
+      ...(current ? { ranking: { depth, comment, duration, promotionSignal: !!reads[i].tags?.includes(11) } } : {}),
       keyword,
       index: i,
       personal,
@@ -112,21 +160,38 @@ export function reviewedTop(plan, picks, reads, input) {
       reason,
       page,
       value,
-      discussion: reply ? { kind: reply[1], note: reply[3] } : null,
+      discussion: comment ? { kind: reply[1], note: reply[3] } : null,
     });
   });
   const result = [],
     seen = new Set();
   while (options.length && result.length < 10) {
-    const score = (o) =>
-      o.value +
-      (o.facets?.filter((f) => !result.some((x) => x.facets?.includes(f))).length || 0) -
-      2 * result.filter((x) => x.keyword === o.keyword).length -
-      result.filter((x) => x.route === o.route).length;
-    options.sort((a, b) => score(b) - score(a) || b.prior - a.prior || a.index - b.index);
+    const covered = (o) => result.filter((x) => x.keyword === o.keyword).length;
+    const leastCovered = Math.min(...options.map(covered));
+    const score = (o) => {
+      const newFacets = o.facets?.filter((f) => !result.some((x) => x.facets?.includes(f))) || [];
+      const routeCount = result.filter((x) => x.route === o.route).length;
+      if (!o.ranking) return o.value + newFacets.length - 2 * covered(o) - routeCount;
+      const similarTitle = result.some((x) => similarTitles(x.title, o.title));
+      // Balance active questions even after every route has several results.
+      const repetition = Math.min(8, 2 * (covered(o) - leastCovered) + Math.min(2, routeCount));
+      const durationBonus = o.ranking.duration && newFacets.includes('使用周期');
+      Object.assign(o.ranking, { newFacets, similarTitle, repetition });
+      return o.value + Math.min(2, newFacets.length) + Number(durationBonus) - repetition -
+        2 * Number(similarTitle) - 2 * Number(o.ranking.promotionSignal);
+    };
+    const scores = new Map(options.map((o) => [o, score(o)]));
+    options.sort((a, b) =>
+      (a.ranking && b.ranking ? Number(b.depth > 1) - Number(a.depth > 1) : 0) ||
+      scores.get(b) - scores.get(a) || b.prior - a.prior || a.index - b.index,
+    );
     const a = options.shift(),
-      key = a.title.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
-    if (key && !seen.has(key)) {
+      key = a.ranking ? titleKey(a.title) : a.title.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+    const duplicate = a.ranking
+      ? result.some((b) => a.url === b.url || repeatsEvidence(a, b, entries))
+      : seen.has(key);
+    if (key && !duplicate) {
+      if (a.ranking) a.ranking.adjustedScore = scores.get(a);
       result.push(a);
       seen.add(key);
     }

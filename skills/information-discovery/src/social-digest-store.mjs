@@ -1,4 +1,4 @@
-import {reviewPapers} from './discovery-code.mjs';
+import {reviewPapers,selectReviewedDigest} from './discovery-code.mjs';
 import {readCode,failureDetails,providerGate,readResearch,researchError,researchStatus,reviewResearch} from './discovery-research.mjs';
 import {DatabaseSync} from 'node:sqlite';
 import {randomUUID} from 'node:crypto';
@@ -69,8 +69,8 @@ export async function discoverResearch(input,{fetchResearch=readResearch,fetchCo
     }
   }
   const success=sources.some(r=>!r.error||r.access==='stale_cache');
-  await reviewPapers(profile,{items,sources,issues},{clock,signal,fetchCode});
-  const {report}=selectDigest(profile,items,{now:clock(),mode:'discovery',issues,success});
+  const review=await reviewPapers(profile,{items,sources,issues},{clock,signal,fetchCode});
+  const {report}=selectReviewedDigest(profile,items,{now:clock(),mode:'discovery',issues,success},review);
   report.sources=sources;
   for(const item of report.picks)item.change=null;
   return {sources,report};
@@ -242,9 +242,9 @@ export function openDigest({directory,sourceRoot,clock=Date.now,local=importDige
       expire(now);
       if(!current(job)) return {run,id,state:one('SELECT state FROM runs WHERE run=?',run).state};
       const {seen,hidden}=exclusionInfo(id,profile);
-      const {report,chosen,backlog}=selectDigest(profile,input.items.concat(job.backlog),{
+      const {report,chosen,backlog}=selectReviewedDigest(profile,input.items.concat(job.backlog),{
         now,mode,nextAt:due,seen,hidden,issues:input.issues,success:input.success || !!job.backlog.length
-      });
+      },input.review);
       if(input.sources?.length)report.sources=input.sources;
       const html=digestHTML(report);
       // The durable inbox and seen markers are one transaction. HTML export
@@ -305,7 +305,10 @@ export function openDigest({directory,sourceRoot,clock=Date.now,local=importDige
         if(reserved)setResult(job,url,result);
       }
       if(job.profile.academic && current(job)){
-        await reviewPapers(job.profile,input,{clock,signal,fetchCode,...exclusionInfo(job.id,job.profile),
+        // A tick may share the same fetched rows between subscriptions. The
+        // approved GitHub checks and their evidence belong to this job alone.
+        input.items=input.items.map(item=>item.academic?.type==='paper'?{...item}:item);
+        input.review=await reviewPapers(job.profile,input,{clock,signal,fetchCode,backlog:job.backlog,...exclusionInfo(job.id,job.profile),
           beforeGet:url=>permit(job,url),afterGet:(url,result)=>setResult(job,url,result)});
       }
       if(signal?.aborted) throw Error('aborted');

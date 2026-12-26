@@ -44,42 +44,53 @@ export function readmeReceipt(repo,raw,capturedAt){
   check(text.trim()&&!text.includes('\0'));
   return {repo,text,sha:data.sha,capturedAt};
 }
-const interest=item=>{
-  const words=item.title+' '+item.body;
-  return 12*Number(Boolean(candidateRepo(item)))+
-    6*Number(/open[- ]source|code (?:is|and|available)|release (?:our|the) code|publicly available/i.test(words))+
-    2*Number(/^[\w-]{4,25}:\s/.test(item.title))+
-    2*Number(/benchmark|reproduc|simulation|real-world|demonstrations/i.test(words));
-};
-export async function reviewPapers(profile,input,{clock=Date.now,signal,fetchCode=readCode,beforeGet,afterGet,seen,hidden}={}){
-  const papers=input.items.filter(x=>x.academic?.type==='paper');
+// Only local queue entries can supply earlier evidence. A new observation
+// time alone doesn't invalidate a receipt; a changed version or abstract does.
+const evidenceKey=p=>JSON.stringify([p.url,p.academic.id,p.academic.version,p.academic.provider,
+  p.academic.updatedAt,p.academic.repoHint,p.title,p.body]);
+export async function reviewPapers(profile,input,{clock=Date.now,signal,fetchCode=readCode,beforeGet,afterGet,seen,hidden,backlog=[]}={}){
+  const all=input.items.concat(backlog);
+  const papers=all.filter(x=>x.academic?.type==='paper');
   if(!papers.length)return;
-  for(const paper of papers)paper.assessment={...assessPaper(paper),checkStatus:profile.codeChecks?'outside_budget':'not_requested'};
-  if(!profile.codeChecks)return;
-  const pool=selectDigest({...profile,limit:100},papers,{now:clock(),seen,hidden}).chosen;
-  const ranked=pool.sort((a,b)=>interest(b.item)+b.score-interest(a.item)-a.score);
-  const pending=[],groups=new Set();
-  // Cover distinct topic phrases before assigning spare checks.
-  for(const c of ranked){
-    const text=(c.item.title+' '+c.item.body).toLowerCase();
-    const hit=profile.keywords.find(w=>text.includes(w));
-    if(!groups.has(hit)){pending.push(c);groups.add(hit);}
+  const previous=new Map();
+  if(profile.codeChecks)for(const p of backlog){
+    const a=p.assessment;
+    if(p.academic?.type==='paper' && a?.checkStatus==='readme' && a.readmeSha && Date.parse(a.readmeCapturedAt)<=clock())
+      previous.set(evidenceKey(p),a);
   }
-  for(const c of ranked)if(!pending.includes(c))pending.push(c);
+  for(const paper of papers){
+    const prior=previous.size && previous.get(evidenceKey(paper));
+    paper.assessment=prior?{...prior,reused:true}:{...assessPaper(paper),checkStatus:profile.codeChecks?'outside_budget':'not_requested'};
+  }
+  if(!profile.codeChecks)return;
+  // selectDigest copies rows, retaining their assessment references. These
+  // identify the exact winning observation even for duplicate URLs/timestamps.
+  const originals=new Map(papers.map(p=>[p.assessment,p]));
+  const initial=all.map(x=>({...x}));
+  const {chosen}=selectDigest(profile,initial,{now:clock(),seen,hidden});
+  const picks=chosen.filter(c=>c.item.academic?.type==='paper');
+  const pending=picks.filter(c=>!c.item.assessment.reused);
   const checked=new Map(),stats={source:'github',mode:'verification',count:0,lookups:0,readmes:0,received:0,bound:0,failures:0};
-  let noSearch=false;
+  stats.reused=picks.length-pending.length;
+  let noSearch=false,blocked=null;
   for(const {item} of pending.slice(0,profile.codeChecks)){
     if(signal?.aborted)throw Error('aborted');
-    const original=papers.find(p=>p.url===item.url&&p.capturedAt===item.capturedAt);
-    if(!original)continue;
+    const original=originals.get(item.assessment);
+    if(blocked){original.assessment.checkStatus=blocked;continue;}
     let mode='lookup',repo=candidateRepo(item);
+    let counted=false;
+    function count(){if(!counted){stats.count++;counted=true;}}
     async function call(action,value,parseResult){
       mode=action;
-      if(mode==='lookup')stats.lookups++;else stats.readmes++;
       let reserved=false,code='ok';
       const url=codeURL(mode,value);
+      function noteRequest(){
+        count();
+        if(mode==='lookup')stats.lookups++;else stats.readmes++;
+      }
       try{
-        const raw=await fetchCode(mode,value,{signal,beforeGet:()=>{beforeGet?.(url);reserved=true;}});
+        const raw=await fetchCode(mode,value,{signal,beforeGet:()=>{beforeGet?.(url);reserved=true;noteRequest();}});
+        if(!reserved)noteRequest();
         return parseResult(raw);
       }catch(e){code=failureDetails(e).error;throw e;}
       finally{if(reserved)afterGet?.(url,code);}
@@ -90,10 +101,9 @@ export async function reviewPapers(profile,input,{clock=Date.now,signal,fetchCod
           original.assessment.checkStatus=noSearch?'cooldown':'unsupported_id';
           continue;
         }
-        stats.count++;
         repo=await call('lookup',item.academic.id,raw=>selectRepo(item,raw));
         if(!repo){original.assessment.checkStatus='no_unique_repo';continue;}
-      }else stats.count++;
+      }
       const key=repo.toLowerCase();
       if(!checked.has(key)){
         checked.set(key,null);
@@ -102,6 +112,7 @@ export async function reviewPapers(profile,input,{clock=Date.now,signal,fetchCod
       }
       const readme=checked.get(key);
       if(!readme){original.assessment.checkStatus='unavailable';continue;}
+      count();
       const candidate={...item,academic:{...item.academic,repoHint:repo}};
       const assessment=assessPaper(candidate,readme);
       original.assessment={...assessment,checkStatus:'readme',bindingSource:candidateRepo(item)?'abstract_or_index':'arxiv_id_search'};
@@ -114,9 +125,30 @@ export async function reviewPapers(profile,input,{clock=Date.now,signal,fetchCod
       Object.assign(stats,problem);
       input.issues.push('GitHub 论文关联核对未完成（'+problem.error+'），不推定已有配套代码');
       if(['source_rate_limited','source_cooldown','source_retry_later','source_monthly_budget'].includes(problem.error)){
-        if(mode==='lookup')noSearch=true;else break;
+        if(mode==='lookup' && problem.error!=='source_monthly_budget')noSearch=true;
+        else blocked=problem.error==='source_monthly_budget'?'outside_budget':'cooldown';
+        original.assessment.checkStatus=blocked??'cooldown';
       }
     }
   }
   input.sources.push(stats);
+  return {initial,originals};
+}
+
+// Reapply the current clock, hidden list and delivery history at publication.
+// Keep membership based on the full pre-check ranking. A README bonus can
+// reorder those picks, but author diversity mustn't displace a checked paper
+// with one for which the last check has already been spent.
+export function selectReviewedDigest(profile,items,options,review){
+  if(!review)return selectDigest(profile,items,options);
+  const {initial,originals}=review;
+  const result=selectDigest(profile,initial,options);
+  const restore=item=>originals.get(item.assessment)??item;
+  const selected=result.chosen.map(c=>restore(c.item));
+  result.chosen=selectDigest(profile,selected,options).chosen;
+  result.report.picks=result.chosen.map(c=>c.pick);
+  const reused=result.report.picks.filter(p=>p.assessment?.reused).length;
+  if(reused)result.report.notes.push(reused+' 篇沿用历史 README 记录，原核查时间见明细。');
+  result.backlog=result.backlog.map(restore);
+  return result;
 }

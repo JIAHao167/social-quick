@@ -4,6 +4,8 @@ import {
   contextMatch,
   needsImages,
   reviewedTop,
+  similarTitles,
+  titleKey,
   validateReview,
 } from './social-quality.mjs';
 import { planFor, threadStatus, validCard, validateFacts } from './validation.mjs';
@@ -91,6 +93,7 @@ export function choose(plan, rows, limit = 16) {
           3 * /中介|指南|必知|必看|攻略|建议|如何|怎么|稳妥|机构/.test(title);
       if ((!intent && !doc && !overlap) || prior < 1) continue;
       pool.push({
+        rankingVersion: 2,
         ...(intent ? { intent } : {}),
         route: i,
         position: j + 1,
@@ -104,19 +107,25 @@ export function choose(plan, rows, limit = 16) {
     pools.push(pool.sort((a, b) => b.prior - a.prior || a.position - b.position));
     lists.push(group);
   });
+  // Defer probable reposts until distinct candidates have had a chance on
+  // each route. Keep them readable if there is capacity to compare evidence.
+  const unseen = (v) => !selected.has(v.url) && !picks.some((p) => similarTitles(p.title, v.title));
   for (let k = 0; k < limit; k++) {
     const pool = pools[k % plan.length],
-      a = pool.find((v) => !selected.has(v.url));
+      a = pool.find(unseen);
     if (a) {
       picks.push(a);
       selected.add(a.url);
     }
   }
-  for (const a of pools.flat().sort((a, b) => b.prior - a.prior)) {
-    if (picks.length >= limit) break;
-    if (!selected.has(a.url)) {
-      selected.add(a.url);
-      picks.push(a);
+  const candidates = pools.flat().sort((a, b) => b.prior - a.prior);
+  for (const includeSimilar of [false, true]) {
+    for (const a of candidates) {
+      if (picks.length >= limit) break;
+      if (!selected.has(a.url) && (includeSimilar || unseen(a))) {
+        selected.add(a.url);
+        picks.push(a);
+      }
     }
   }
   return { picks, lists, count: seen.size };
@@ -169,13 +178,13 @@ export function recommend(plan, picks, reads, legacy = false, version = 5) {
       !norm ||
       !onTopic ||
       (doc && !countryTitle(keyword, pick.title) && !contextual) ||
-      titles.has(norm) ||
+      (pick.rankingVersion !== 2 && titles.has(norm)) ||
       (doc && ((!phd.test(pick.title) && !has(13)) || has(12)))
     )
       return;
     titles.add(norm);
     const themes = pick.intent
-      ? aspects(pick.intent, pick.title, version)
+      ? aspects(pick.intent, pick.title, pick.rankingVersion === 2 ? 6 : version)
       : v.tags.filter((k) => k < 8).map((k) => labels[k]);
     const value = pick.intent
       ? pick.prior + 2 * has(8) + Math.min(3, Math.floor(v.bodyChars / 400)) - 5 * has(11)
@@ -202,9 +211,12 @@ export function recommend(plan, picks, reads, legacy = false, version = 5) {
     uses = new Map();
   while (candidates.length && result.length < 10) {
     const priority = (c) =>
-      c.value - 2 * (uses.get(c.route) ?? 0) - 2 * result.filter((r) => r.keyword === c.keyword).length;
-    candidates.sort((a, b) => priority(b) - priority(a) || a.index - b.index);
+      c.value - 2 * (uses.get(c.route) ?? 0) - 2 * result.filter((r) => r.keyword === c.keyword).length -
+      (c.rankingVersion === 2 && result.some((p) => similarTitles(p.title, c.title)) ? 4 : 0);
+    const scores = new Map(candidates.map((c) => [c, priority(c)]));
+    candidates.sort((a, b) => scores.get(b) - scores.get(a) || a.index - b.index);
     const next = candidates.shift();
+    if (next.rankingVersion === 2 && result.some((r) => titleKey(r.title) === titleKey(next.title))) continue;
     result.push(next);
     uses.set(next.route, 1 + (uses.get(next.route) ?? 0));
   }
@@ -281,6 +293,20 @@ export function readingPrompt(a) {
   if (a.themes.includes('科研背景')) return '对照自身科研背景，哪些经历与目标项目直接相关？';
   return '先核对个人背景、适用条件和原文日期。';
 }
+function rankingNotes(item) {
+  const r = item.ranking;
+  if (!r) return '';
+  const details = [
+    ['', '初步线索', '单项细节', '含多步做法'][r.depth],
+    r.newFacets.length && '新增角度 ' + r.newFacets.join('、'),
+    r.duration && '引文含使用时长线索',
+    r.similarTitle && '标题相近，建议交叉核对',
+    r.comment > 0 && '有评论依据',
+    r.comment < 0 && '有纠错，已降低排序权重',
+    r.promotionSignal && '含潜在推广信号，请独立核实',
+  ];
+  return '<p><small>排序依据　' + esc(details.filter(Boolean).join(' · ')) + '</small></p>';
+}
 export function quickHTML(run) {
   const {
     session: { reads, picks },
@@ -337,7 +363,9 @@ export function quickHTML(run) {
              : '') +
            '</small></details>'
          : '') +
-       (a.facets?.length ? '<p><small>' + esc(a.facets.join(' · ')) + '</small></p>' : '') +
+       (a.ranking
+         ? rankingNotes(a)
+         : a.facets?.length ? '<p><small>' + esc(a.facets.join(' · ')) + '</small></p>' : '') +
        (a.contextual ? '<small>正文有目的地线索，待确认。</small>' : '') +
        (a.discussion
          ? '<p><strong>' +
