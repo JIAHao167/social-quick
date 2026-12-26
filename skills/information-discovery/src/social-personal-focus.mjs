@@ -7,6 +7,8 @@ const campuses = {
   uoft: '多伦多大学', ubc: '英属哥伦比亚大学', kaust: 'KAUST', mbzuai: 'MBZUAI',
 };
 export function enrichProfile(base, flags) {
+  if (typeof flags === 'string' && /^v3(?:$|:)/.test(flags))
+    return { ...enrichProfile(base, 'v2' + flags.slice(2)), version: 3 };
   if (typeof flags !== 'string' || !/^v2(?::[a-z]+(?:,[a-z]+)*)?$/.test(flags))
     throw Error('profile');
   const options = flags === 'v2' ? [] : flags.slice(3).split(',');
@@ -35,9 +37,13 @@ export function focusMenu(p, areas, places, revision = 2) {
     const [name, school] = places[region];
     const target = name !== school && broad === 'CS' ? school : name;
     const base = i % 2 ? x : z;
-    add(region, base, target === name ?
+    const intent = p.version === 3 && broad === 'CS'
+      ? target === name ? join(target, 'AI PhD', '申请总结') :
+        join(target, p.ra ? (region === 'SA' ? 'VSRP' : '科研实习') : 'PhD 面试', '经验')
+      : null;
+    add(region, base, intent ?? (target === name ?
       join(name, broad, 'PhD', region === 'CA' ? 'offer' : '', '经验') :
-      join(target, '博士申请'), 'base');
+      join(target, '博士申请')), 'base');
     add(region, base === x ? z : x, join(target, broad, 'PhD', stage, '申请'), 'stage');
     for (const [j, code] of p.fields.entries()) {
       add(region, (i+j)%2 ? z : x, join(target, areas[code][j%2 ? 1 : 2], 'PhD', '经验'), 'field');
@@ -79,6 +85,24 @@ export function focusMenu(p, areas, places, revision = 2) {
       if (p.ra) add(region, x, join(target, cn, 'RA', '科研助理'), 'ra');
       if (p.goals.includes('firstpaper'))
         add(region, x, join(target, cn, '第一篇论文', '投稿经验'), 'firstpaper');
+    }
+  }
+  if (p.version === 3) {
+    // Broad lab vocabulary surfaces posts that omit field names in headlines.
+    if (p.campus) {
+      add('LOCAL', x, join(campuses[p.campus], '实验室', '招新'), 'campus');
+      add('LOCAL', x, join(campuses[p.campus], '访问学生', '科研实习'), 'campus');
+      add('LOCAL', z, join(campuses[p.campus], cn, '研究助理'), 'campus');
+    }
+    if (p.goals.includes('general')) {
+      if (p.goals.includes('firstpaper')) {
+        add('GENERAL', z, join(stage, '科研', '第一篇论文', '经验'), 'firstpaper');
+        add('GENERAL', x, join(cn, '科研', '复现', '投稿'), 'firstpaper');
+      }
+      if (p.ra) {
+        add('GENERAL', x, join(cn, '科研实习', '远程'), 'ra');
+        add('GENERAL', z, join(broad, '暑研', '强推', '经验'), 'ra');
+      }
     }
   }
   return menu;

@@ -2,22 +2,29 @@ import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { readFileSync, mkdirSync, writeFileSync, mkdtempSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { profileOf, routesFor, replay, runPersonal } from '../src/social-personal.mjs';
+import { profileOf, routesFor, replay, runPersonal, exclusionList, leadsToVerify } from '../src/social-personal.mjs';
 import { personalHTML, stats } from '../src/social-personal-report.mjs';
 const [cmd, ...args] = process.argv.slice(2);
 if (cmd === '--check' && args.length === 1) {
   const run = await replay(JSON.parse(readFileSync(join(args[0], 'run.json'), 'utf8')));
   if (readFileSync(join(args[0], 'reading-list.html'), 'utf8') !== personalHTML(run))
     throw Error('report_changed');
-  console.log(JSON.stringify({ stats: stats(run), selected: run.recommendations.map((a) => a.title) }));
+  console.log(JSON.stringify({ stats: stats(run), selected: run.recommendations.map((a) => a.title),
+    ...(run.version === 3 ? { leadsToVerify: leadsToVerify(run) } : {}) }));
   process.exit(0);
 }
 if (!['--start', '--plan'].includes(cmd))
-  throw Error('Use --start or --plan with stage fields regions year ra|phd [v2[:options]], or --check DIRECTORY');
+  throw Error('Use --start or --plan with stage fields regions year ra|phd v3[:options] [--exclude FILE], or --check DIRECTORY');
+const excluded = [];
+if (args.length === 8 && args[6] === '--exclude') {
+  const [, file] = args.splice(6);
+  if (profileOf(args).version !== 3) throw Error('exclude');
+  excluded.push(...exclusionList(JSON.parse(readFileSync(file,'utf8').replace(/^\uFEFF/,''))));
+}
 const menu = routesFor(profileOf(args));
 if (cmd === '--plan') {
   const { fields, version } = profileOf(args);
-  console.log(JSON.stringify({ ...(version ? {version} : {}), fields, menu }));
+  console.log(JSON.stringify({ ...(version ? {version} : {}), ...(version === 3 ? {excludeCount:excluded.length} : {}), fields, menu }));
   process.exit(0);
 }
 const path = resolve('social-quick-results');
@@ -31,7 +38,7 @@ let step,
   problem = '';
 const escape = (s) => String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 function render() {
-  const label = { search: '按背景检索', read: '原文与讨论', review: '宿主评价', focus: '选择补搜方向' };
+  const label = { search: '按背景检索', choose: '选择阅读线索', read: '原文与讨论', review: '宿主评价', focus: '选择补搜方向' };
   return (
     complete ??
     `<!doctype html><meta charset=utf-8><title>Information Discovery · 个性化博士资料</title>
@@ -88,7 +95,7 @@ const server = createServer(async (req, res) => {
       sequence: events.length + 1,
       type: step.type,
       at: new Date().toISOString(),
-      ...(['read', 'review', 'focus'].includes(step.type) ? { receipt: result } : {}),
+      ...(['read', 'review', 'focus', 'choose'].includes(step.type) ? { receipt: result } : {}),
     };
     save('step-' + event.sequence + '.json', JSON.stringify(event));
     events.push(event);
@@ -115,6 +122,7 @@ try {
       new Promise((resolve, reject) => {
         step = { type, request, validate, resolve, reject, nonce: randomUUID() };
       }),
+    undefined, 2, 2, excluded,
   );
   await replay(run);
   const html = personalHTML(run);

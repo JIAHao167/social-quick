@@ -2,7 +2,8 @@
 // from the locally reviewed --plan output can become search terms.
 async function discoverySession(browser, ui, home, plan) {
   const { menu: approved, fields } = plan;
-  const v2 = plan.version === 2;
+  const v3 = plan.version === 3;
+  const v2 = plan.version === 2 || v3;
   const subjects = {
     llm: /大模型|大语言模型|LLM|自然语言处理|NLP\b|智能体|Agent/i,
     agent: /智能体|Agent|工具调用|大模型|LLM/i,
@@ -214,7 +215,14 @@ async function discoverySession(browser, ui, home, plan) {
       { title, url } = hit;
     try {
       if (x) {
-        const l = links(q, true).and(q.getByRole('link', { name: title, exact: true }));
+        let l = links(q, true).and(q.getByRole('link', { name: title, exact: true }));
+        if (v3 && (await l.count()) > 1) {
+          const targets = await cardsOf(l);
+          const matches = targets.flatMap(([u], i) =>
+            u.replace('/search_result/', '/explore/') === url ? [i] : []);
+          if (matches.length !== 1) throw Error('mismatch');
+          l = l.nth(matches[0]);
+        }
         if (
           (await l.count()) !== 1 ||
           (await l.evaluate((e) => e.href.split(/[?#]/)[0].replace('/search_result/', '/explore/'))) !==
@@ -266,6 +274,7 @@ async function discoverySession(browser, ui, home, plan) {
         });
       await guard(t, url);
       let reported = null;
+      if (answer && plan.version === 3) root = await answerRoot(q, url);
       const pane = q.locator(x ? '#noteContainer .comments-el' : '.CommentListModal').filter(vis),
         button = root.getByRole('button', { name: /^[\u200b\s]*\d+\s*条评论\s*$/ }).filter(vis);
       let nodes = pane.locator(x ? '.comment-item' : '.CommentContent').filter(vis);
@@ -282,20 +291,32 @@ async function discoverySession(browser, ui, home, plan) {
       }
       if (x || reported) await wait(nodes.first(), 1800).catch(() => {});
       const panes = await pane.count();
-      if (answer && acceptModal && panes > 1) throw Error('mismatch');
+      if ((answer || plan.version === 3) && acceptModal && panes > 1) throw Error('mismatch');
       if (acceptModal && panes === 1) {
         if (answer) nodes = pane.locator('.CommentContent').filter(vis);
         const n = await pane.evaluate((e) => e.innerText.match(/^\s*(?:共\s*)?(\d+)\s*条评论/m)?.[1]);
         if (n) reported = +n;
       }
-      const lines = await nodes.evaluateAll(
-        (es, x) =>
-          es.slice(0, 300).map((e) => ((x ? e.querySelector('.content') : e)?.innerText || '').trim()),
-        x,
-      );
+      let lines, paging;
+      if (plan.version === 3) {
+        // Never let a pre-existing or late dialog enter the inline answer's locator.
+        const inline = answer && !(acceptModal && panes === 1);
+        if (inline) nodes = root.locator('.CommentContent').filter(vis);
+        ({ lines, reported, paging } = await pageComments({
+          t, url, x, pane: inline ? root : pane, nodes, reported, guard, wait,
+        }));
+      } else {
+        lines = await nodes.evaluateAll(
+          (es, x) =>
+            es.slice(0, 300).map((e) => ((x ? e.querySelector('.content') : e)?.innerText || '').trim()),
+          x,
+        );
+      }
       await guard(t, url);
       if (answer) {
         const current = await answerRoot(q, url);
+        // The same URL and body can survive a reordering of the live answer cards.
+        if (plan.version === 3 && (await current.and(root).count()) !== 1) throw Error('mismatch');
         const check = await current
           .locator('.RichContent-inner')
           .filter(vis)
@@ -313,6 +334,7 @@ async function discoverySession(browser, ui, home, plan) {
           reported,
           nodes: lines.length,
           texts: texts.length,
+          ...(paging && { paging }),
           direct: fields.some((k) => subjects[k].test(body)),
           useful: body.length >= 280 && /申请|PhD|导师|面试|录取|实习/i.test(body),
           ra: /访问学生|实习生|招收RA|暑研|VSRP/i.test(body),
@@ -365,6 +387,54 @@ async function discoverySession(browser, ui, home, plan) {
       throw Error('scope');
     return step.step;
   };
+  let pending;
+  const complete = async (r, list) => {
+    if (step.step === 'read') {
+      if (step.request.route !== r.route) throw Error('scope');
+      const receipts = [];
+      for (const h of step.request.picks) {
+        const item = list[h.index];
+        if (!item || item.url !== h.url || item.title !== h.title || packets.length >= 28)
+          throw Error('pick');
+        try {
+          if (blocked.has(r.platform)) throw Error('blocked');
+          const v = await read(r, item);
+          packets.push(v);
+          receipts.push(v.receipt);
+        } catch (e) {
+          if (e.message === 'blocked') blocked.add(r.platform);
+          packets.push({ title: h.title, skip: true });
+          receipts.push({ skip: ['mismatch', 'blocked'].includes(e.message) ? e.message : 'unavailable' });
+        }
+      }
+      await send(receipts);
+    }
+    if (['review','done'].includes(step.step))
+      await Promise.allSettled(Object.values(tabs).map((t) => t.close()));
+  };
+  const choices = () => {
+    if (!v3 || step.step !== 'choose' || !pending) return [];
+    if (step.request.route !== pending.r.route) throw Error('scope');
+    return step.request.pool.map(h => {
+      const item = pending.list[h.index];
+      if (!item || item.url !== h.url || item.title !== h.title) throw Error('pick');
+      return {...h};
+    });
+  };
+  const choose = async (indices) => {
+    const options = choices();
+    if (!options.length || !Array.isArray(indices) || indices.length > Math.min(3,step.request.limit) ||
+        new Set(indices).size !== indices.length || indices.some(i => !options.some(h => h.index === i)))
+      throw Error('choose');
+    const { r, list } = pending;
+    await send(indices);
+    if (indices.length ? step.step !== 'read' ||
+        JSON.stringify(step.request.picks.map(h => h.index)) !== JSON.stringify(indices) :
+        !['search','focus','review','done'].includes(step.step)) throw Error('pick');
+    pending = undefined;
+    await complete(r, list);
+    return step.step;
+  };
   const advance = async (max = 9) => {
     for (let k = 0; k < max && step.step === 'search'; k++) {
       const r = step.request;
@@ -382,31 +452,10 @@ async function discoverySession(browser, ui, home, plan) {
       }
       await send({ status, cards: list.map((v) => v.card) });
       log.push([r.keyword, status, list.length]);
-      if (step.step === 'read') {
-        if (step.request.route !== r.route) throw Error('scope');
-        const receipts = [];
-        for (const h of step.request.picks) {
-          const item = list[h.index];
-          if (!item || item.url !== h.url || item.title !== h.title || packets.length >= 28)
-            throw Error('pick');
-          try {
-            if (blocked.has(r.platform)) throw Error('blocked');
-            let v = await read(r, item);
-            packets.push(v);
-            receipts.push(v.receipt);
-          } catch (e) {
-            if (e.message === 'blocked') blocked.add(r.platform);
-            packets.push({ title: h.title, skip: true });
-            receipts.push({
-              skip: ['mismatch', 'blocked'].includes(e.message) ? e.message : 'unavailable',
-            });
-          }
-        }
-        await send(receipts);
-      }
+      if (v3 && step.step === 'choose') { pending = {r,list}; break; }
+      if (v3 && step.step === 'read') throw Error('choose');
+      await complete(r, list);
     }
-    if (step.step === 'review' || step.step === 'done')
-      await Promise.allSettled(Object.values(tabs).map((t) => t.close()));
     return [step.step, log, packets.map((a, i) => [i, a.title, a.skip ? 'skip' : a.body.length])];
   };
   const submit = async (answers) => {
@@ -430,6 +479,8 @@ async function discoverySession(browser, ui, home, plan) {
   };
   return {
     advance,
+    choose,
+    get choices() { return choices(); },
     focus,
     get canFinish() { return step.step === 'focus' && step.request.canFinish === true; },
     get available() {
@@ -443,3 +494,122 @@ async function discoverySession(browser, ui, home, plan) {
 }
 
 export { discoverySession };
+
+// Standalone for the interactive host. All locators are scoped to the already bound discussion.
+async function pageComments({ t, url, x, pane, nodes, reported, guard, wait }) {
+  const vis = { visible: true };
+  const snapshot = () => nodes.evaluateAll(
+    (es, x) => es.slice(0, 300).map((e) => ((x ? e.querySelector('.content') : e)?.innerText || '').trim()),
+    x,
+  );
+  await guard(t, url);
+  let lines = await snapshot();
+  const paging = { initial: lines.length, more: 0, expands: 0 };
+  const finish = (stop) => ({ lines, reported, paging: { ...paging, stop } });
+  if (!lines.length) return finish(reported === 0 ? 'total' : 'unavailable');
+  if (lines.length === 300) return finish('limit');
+  const check = async () => {
+    await guard(t, url);
+    if ((await pane.count()) !== 1) throw Error('mismatch');
+  };
+  try {
+    await check();
+    const end = pane.getByText(/^\s*(?:- THE END -|没有更多评论了|已显示全部评论|没有更多内容了)\s*$/).filter(vis);
+    const fold = (x
+      ? pane.getByText(/^展开\s*(?:\d+\s*条|更多)\s*回复$/)
+      : pane.getByRole('button', { name: /^展开其他\s*\d+\s*条回复/ })).filter(vis);
+    const scroll = (x ? t.playwright.locator('#noteContainer .note-scroller') : pane.locator('.css-34podr')).filter(vis);
+    // Replace a snapshot only on growth that preserves the prior rows in order.
+    // Replies can be inserted in the middle and equal or empty strings are distinct nodes.
+    async function grow(old, button) {
+      await check();
+      if (button) await button.click({ timeoutMs: 2400 });
+      else {
+        if ((await scroll.count()) !== 1 ||
+            (await scroll.evaluate((e) => e.scrollHeight - e.clientHeight - e.scrollTop)) < 2) return old;
+        await scroll.press('End', { timeoutMs: 2400 });
+      }
+      const next = nodes.nth(old.length);
+      await wait(button ? next : next.or(end).first(), 1800).catch(() => {});
+      await check();
+      const current = await snapshot();
+      let i = 0;
+      for (const s of current) if (s === old[i]) i++;
+      if (i !== old.length) throw Error('changed');
+      return current;
+    }
+
+    let stop = 'unknown';
+    while (lines.length < 300 && lines.length !== reported && !(await end.count())) {
+      if (paging.more === 16) return finish('limit');
+      const next = await grow(lines);
+      if (next.length === lines.length) { stop = 'stalled'; break; }
+      lines = next;
+      paging.more++;
+    }
+    // Even at the end of the main list, replies may exceed the site's advertised count.
+    while (lines.length < 300 && (await fold.count())) {
+      if (paging.expands === 35) return finish('limit');
+      const next = await grow(lines, fold.first());
+      if (next.length === lines.length) return finish('stalled');
+      lines = next;
+      paging.expands++;
+    }
+    if (!x && lines.length < 300) {
+      const branches = pane.getByRole('button', { name: /^查看全部\s*\d+\s*条回复/ }).filter(vis);
+      const count = await branches.count(), baseline = JSON.stringify(lines);
+      for (let i = 0; i < count && lines.length < 300; i++) {
+        if (i === 20) return finish('limit');
+        const button = branches.nth(i);
+        await check();
+        const group = await button.evaluate((e) =>
+          [...e.parentElement.querySelectorAll('.CommentContent')]
+            .filter((c) => c.getClientRects().length).map((c) => c.innerText.trim()));
+        if (!group[0]) return finish('stalled');
+        const total = Number((await button.innerText({ timeoutMs: 1600 })).match(/\d+/)[0]) + 1;
+        const back = pane.locator('.ZDI--ArrowLeftSmall24').filter(vis);
+        await button.click({ timeoutMs: 2400 });
+        await wait(back, 2400);
+        await wait(nodes.nth(1), 1800).catch(() => {});
+        await check();
+        let sub = await snapshot(), pages = 0;
+        if (sub[0] !== group[0]) return finish('stalled');
+        while (sub.length < total && sub.length < 300 && !(await end.count())) {
+          if (pages === 8 || paging.more + pages === 32) { stop = 'limit'; break; }
+          const next = await grow(sub);
+          if (next.length === sub.length) break;
+          sub = next;
+          pages++;
+        }
+        await check();
+        await back.click({ timeoutMs: 2400 });
+        await back.waitFor({ state: 'hidden', timeoutMs: 2400 });
+        await check();
+        if (JSON.stringify(await snapshot()) !== baseline || sub.length > total) return finish('stalled');
+        // Deduct just this parent's preview occurrences, never globally deduplicate text.
+        const extra = sub.slice(1);
+        for (const preview of group.slice(1)) {
+          const j = extra.indexOf(preview);
+          if (j < 0) return finish('stalled');
+          extra.splice(j, 1);
+        }
+        if (!extra.length) return finish('stalled');
+        const added = extra.slice(0, 300 - lines.length);
+        lines.push(...added);
+        paging.expands++;
+        paging.more += Math.min(added.length - 1, pages);
+        if (stop === 'limit') return finish(stop);
+        if (sub.length < total) return finish('stalled');
+      }
+    }
+    if (lines.length === 300) return finish('limit');
+    if (await end.count()) return finish('end');
+    return finish(lines.length === reported ? 'total' : stop);
+  } catch (e) {
+    if (['blocked', 'mismatch'].includes(e.message)) throw e;
+    await guard(t, url);
+    return finish(e.message === 'changed' ? 'stalled' : 'unavailable');
+  }
+}
+
+export { pageComments };

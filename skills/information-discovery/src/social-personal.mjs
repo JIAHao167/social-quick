@@ -75,7 +75,7 @@ const clean = (s, n) =>
   typeof s === 'string' && s.trim() === s && s.length > 0 && s.length <= n && !unsafe.test(s);
 const validYear = (y) => y === null || (Number.isInteger(y) && y >= 1990 && y <= 2099);
 export function routesFor(p, menuRevision = 2) {
-  if (p.version === 2) return focusMenu(p, areas, places, menuRevision);
+  if (p.version >= 2) return focusMenu(p, areas, places, menuRevision);
   const [broad] = areas[p.fields[0]],
     alt = areas[p.fields[1] ?? p.fields[0]][1];
   const routes = [];
@@ -111,7 +111,7 @@ export function routesFor(p, menuRevision = 2) {
 // Select the next distinct search using observed article coverage. Unseen
 // regions come first, then specialist searches and one research pathway.
 export function nextRoute(p, events, menu = routesFor(p)) {
-  if (p.version === 2) return focusOptions(p, events, menu)[0]?.route ?? null;
+  if (p.version >= 2) return focusOptions(p, events, menu)[0]?.route ?? null;
   const done = events.filter((e) => e.type === 'search').map((e) => e.route);
   const seen = events.filter((e) => e.type === 'read' && !e.read.skip);
   const blocked = new Set(
@@ -140,15 +140,15 @@ export function nextRoute(p, events, menu = routesFor(p)) {
     .find((r) => weight(r) >= 0);
   return selected?.i ?? null;
 }
-export function selectCards(p, route, cards, previous) {
+export function selectCards(p, route, cards, previous, browse = false, excluded = []) {
   check(Array.isArray(cards) && cards.length <= 30);
   const x = route.platform === 'xiaohongshu',
-    seen = new Set(previous.map((a) => a.url)),
+    seen = new Set([...excluded, ...previous.map((a) => a.url)]),
     pool = [];
   for (const [index, card] of cards.entries()) {
     check(Array.isArray(card) && card.length === 2);
     const [id, title] = card;
-    const v2 = p.version === 2;
+    const v2 = p.version >= 2;
     const answer = v2 && !x && typeof id === 'string' && /^[1-9]\d{0,19}\/[1-9]\d{0,19}$/.test(id);
     check(
       typeof id === 'string' && (answer || (x ? /^[a-f0-9]{24}$/ : /^[1-9]\d{0,19}$/).test(id)) && clean(title, 240),
@@ -158,6 +158,13 @@ export function selectCards(p, route, cards, previous) {
       (x ? 'https://www.xiaohongshu.com/explore/' : 'https://zhuanlan.zhihu.com/p/') + id;
     if (seen.has(url)) continue;
     seen.add(url);
+    if (p.version === 3 && /加微|保录|代写|代投论文|论文买卖/.test(title)) continue;
+    if (browse && p.version === 3) {
+      // A neutral headline can hide a good lead. Only expose verified card
+      // identities for a host decision, still excluding obvious abuse.
+      pool.push({ index, url, title });
+      continue;
+    }
     if (v2 && /加微|保录|代写|签证|安调|学签|求定位|求捞|找搭子|求骂/.test(title) && !answer) continue;
     if (!answer && !(v2 && /论文|科研|套磁|进组|实习/.test(title)) &&
       /求助|求定位|真诚求|求经验|求骂|求问|请问|求推荐|求分享|求捞|加微|中介|保录|签证|安调|学签|求选校|移民|一对一|帮选|找搭子|求个|求建议|怎么样[？?]|有没有|[？?]\s*$/.test(
@@ -197,11 +204,12 @@ export function selectCards(p, route, cards, previous) {
       3 * (p.stage === 'master' && /直博|本科生/.test(title));
     if (score >= 7) pool.push({ index, url, title, score });
   }
+  if (browse && p.version === 3) return pool;
   // A title shared by two applicants is not proof of a repost.
   // Read distinct titles first, then compare the evidence if capacity permits.
   const chosen = [],
     deferred = [],
-    budget = p.version === 2 ? 3 : route.purpose === 'base' ? 4 : 3;
+    budget = p.version >= 2 ? 3 : route.purpose === 'base' ? 4 : 3;
   for (const item of pool.sort((a, b) => b.score - a.score || a.index - b.index)) {
     if ([...previous, ...chosen].some((a) => !a.failed && similarTitles(a.title, item.title)))
       deferred.push(item);
@@ -213,7 +221,7 @@ export function selectCards(p, route, cards, previous) {
     .sort((a, b) => a.index - b.index);
 }
 
-function readBatch(value, picks, start) {
+function readBatch(value, picks, start, v3) {
   check(Array.isArray(value) && picks.length === value.length, 'batch');
   return value.map((r, i) => {
     if (r?.skip) {
@@ -239,7 +247,16 @@ function readBatch(value, picks, start) {
         [direct, useful, ra].every((a) => typeof a === 'boolean'),
       'counts',
     );
-    return { url, at, chars, figures, photos, reported, nodes, texts, direct, useful, ra };
+    const record = { url, at, chars, figures, photos, reported, nodes, texts, direct, useful, ra };
+    if (v3) {
+      const { initial, more, expands, stop } = r.paging ?? {};
+      check(n(initial,nodes) && n(more,32) && n(expands,55) && initial + more + expands <= nodes &&
+        (nodes === initial || (initial > 0 && more + expands > 0)) &&
+        ['end','total','stalled','limit','unavailable','unknown'].includes(stop) &&
+        (stop !== 'total' || nodes === reported), 'paging');
+      record.paging = { initial, more, expands, stop };
+    }
+    return record;
   });
 }
 export function verifiedRows(p, items, answers) {
@@ -257,8 +274,12 @@ export function verifiedRows(p, items, answers) {
       'stale',
     );
     const v = a[2];
-    const advanced = p.version === 2;
-    check(Array.isArray(v) && v.length === (advanced ? 14 : 12), 'verdict');
+    const advanced = p.version >= 2;
+    check(Array.isArray(v) && v.length === (p.version === 3 ? 16 : advanced ? 14 : 12), 'verdict');
+    if (p.version === 3) {
+      check(['direct','transfer','uncertain','conflict'].includes(v[14]) &&
+        ['experiment','paper','letter','process','none'].includes(v[15]), 'applicability');
+    }
     const [kind, region, field, stage, depth, use, year, page, quote, reason, caution, reply, availability, action] = v;
     if (advanced) {
       check(['recruiting', 'unknown', 'historical', 'closed', 'na'].includes(availability) &&
@@ -323,11 +344,19 @@ export function verifiedRows(p, items, answers) {
         reply,
         read,
         ...(advanced ? { availability, action } : {}),
+        ...(p.version === 3 ? { fit: v[14], outcome: v[15] } : {}),
       },
     ];
   });
 }
-export async function runPersonal(args, exchange, started = new Date().toISOString(), rankRevision = 2, menuRevision = 2) {
+export function exclusionList(value) {
+  check(Array.isArray(value) && value.length <= 1000 && value.every(u =>
+    typeof u === 'string' && /^https:\/\/(?:www\.xiaohongshu\.com\/explore\/[a-f0-9]{24}|zhuanlan\.zhihu\.com\/p\/[1-9]\d{0,19}|www\.zhihu\.com\/question\/[1-9]\d{0,19}\/answer\/[1-9]\d{0,19})$/.test(u)
+  ), 'exclude');
+  return [...new Set(value)];
+}
+
+export async function runPersonal(args, exchange, started = new Date().toISOString(), rankRevision = 2, menuRevision = 2, exclude = []) {
   check(rankRevision === 1 || rankRevision === 2, 'rank_revision');
   check(menuRevision === 1 || menuRevision === 2, 'menu_revision');
   check(
@@ -341,9 +370,14 @@ export async function runPersonal(args, exchange, started = new Date().toISOStri
     events = [],
     items = [],
     previous = [];
+  const v3 = profile.version === 3;
+  const excluded = exclusionList(exclude);
+  check(v3 || !excluded.length, 'exclude');
+  const excludedSet = new Set(excluded.map(url => (url.includes('xiaohongshu') ? 'xiaohongshu/' : 'zhihu/') +
+    (url.includes('/answer/') ? url.split('/question/')[1].replace('/answer/', '/') : url.split('/').pop())));
   let route;
   while (previous.length < 28 && (route = nextRoute(profile, events, menu)) !== null) {
-    if (profile.version === 2 && menu[route].purpose !== 'base') {
+    if (profile.version >= 2 && menu[route].purpose !== 'base') {
       const available = focusOptions(profile, events, menu);
       const tried = new Set(events.filter(e => e.type === 'search').map(e => menu[e.route].purpose));
       const canFinish = items.some(({read}) => !read.skip) &&
@@ -367,13 +401,33 @@ export async function runPersonal(args, exchange, started = new Date().toISOStri
           !!cards.length === (status === 'ok'),
         'status',
       );
-      const picks = selectCards(profile, task, cards, previous);
+      const picks = selectCards(profile, task, cards, previous, false, excluded);
+      if (v3) {
+        const fresh = selectCards(profile, task, cards, previous, true, excluded);
+        const pool = fresh.map(c => ({ ...c, suggested: picks.some(t => t.index === c.index) }));
+        return { status, cards, pool };
+      }
       return { status, cards, picks };
     });
-    events.push({ type: 'search', route, blocked: search.status === 'blocked', ...search });
+    if (v3) {
+      const { pool, cards, status } = search;
+      const limit = Math.min(3, pool.length, 28 - previous.length);
+      const picks = limit ? await exchange('choose', {route, pool, limit}, (indices) => {
+        check(Array.isArray(indices) && indices.length <= limit &&
+          new Set(indices).size === indices.length, 'choose');
+        return indices.map(index => {
+          const card = pool.find(c => c.index === index);
+          check(card, 'choose');
+          return card;
+        });
+      }) : [];
+      search.picks = picks;
+      events.push({type:'search', route, blocked:status === 'blocked', status, cards, picks,
+        eligible:pool.length, prior:cards.filter(([id]) => excludedSet.has(task.platform + '/' + id)).length});
+    } else events.push({ type: 'search', route, blocked: search.status === 'blocked', ...search });
     if (!search.picks.length) continue;
     const batch = await exchange('read', { route, picks: search.picks }, (v) =>
-      readBatch(v, search.picks, started),
+      readBatch(v, search.picks, started, v3),
     );
     batch.forEach((read, i) => {
       const pick = search.picks[i];
@@ -395,21 +449,25 @@ export async function runPersonal(args, exchange, started = new Date().toISOStri
     recommendations = rankPersonal(profile, rows, 10, rankRevision);
   // Preserve the exact shape and ordering of existing reports during --check.
   return { version: profile.version ?? 1,
-    ...(profile.version === 2 && rankRevision > 1 ? {rankRevision} : {}),
-    ...(profile.version === 2 && menuRevision > 1 ? {menuRevision} : {}),
+    ...(v3 ? {excluded} : {}),
+    ...(profile.version >= 2 && rankRevision > 1 ? {rankRevision} : {}),
+    ...(profile.version >= 2 && menuRevision > 1 ? {menuRevision} : {}),
     started, args, menu, events, reviews, recommendations };
 }
 export async function replay(run) {
   const queue = run.events.filter((e) => e.type === 'search').slice();
   const decisions = run.events.filter((e) => e.type === 'focus').slice();
   let batch = [];
+  let picks;
   const restored = await runPersonal(
     run.args,
     async (type, request, validate) => {
       if (type === 'focus') return validate(decisions.shift());
+      if (type === 'choose') return validate(picks.map(t => t.index));
       if (type === 'search') {
         const entry = queue.shift();
         check(entry?.route === request.route, 'route');
+        picks = entry.picks;
         batch = run.events
           .filter((e) => e.type === 'read' && e.route === request.route)
           .map((e) => e.read);
@@ -420,7 +478,27 @@ export async function replay(run) {
     run.started,
     run.rankRevision ?? 1,
     run.menuRevision ?? 1,
+    run.excluded ?? [],
   );
   check(JSON.stringify(restored) === JSON.stringify(run), 'replay');
   return restored;
+}
+
+// Use a replayed run only. Reuse the same eligibility and de-duplication
+// decisions over the full list, leaving the frozen reading list untouched.
+export function leadsToVerify(run) {
+  if (run.version !== 3) return [];
+  const profile = profileOf(run.args);
+  if (!profile.ra) return [];
+  const picks = run.events.filter(e => e.type === 'search').flatMap(e => e.picks);
+  const items = run.events.filter(e => e.type === 'read').map(({ route, read }, i) => ({
+    pick: picks[i], read, platform: run.menu[route].platform, campus: run.menu[route].purpose === 'campus',
+  }));
+  const rows = verifiedRows(profile, items, run.reviews);
+  return rankPersonal(profile, rows, rows.length, run.rankRevision)
+    .slice(run.recommendations.length)
+    .filter(r => r.kind === 'lab' && r.field >= 2 && r.action >= 2 &&
+      (r.fit === 'uncertain' || r.availability === 'unknown'))
+    .slice(0, 3)
+    .map(({ title, url, reason, caution, page, quote }) => ({ title, url, reason, caution, page, quote }));
 }
