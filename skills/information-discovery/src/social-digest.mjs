@@ -1,3 +1,4 @@
+import {normalizePreferences} from './discovery-feedback.mjs';
 import {reviewResearch} from './discovery-research.mjs';
 import {createHash} from 'node:crypto';
 import {topics as browserPlan} from './social-quick.mjs';
@@ -24,10 +25,10 @@ function words(list, max=16) {
 
 export const browserWindowMs=30*60*1000;
 export function digestProfile(input) {
-  const allowed = 'title keywords requireAll exclude prefer kinds feeds academic codeChecks browserTopic frequency runAt weekday at timezone limit maxAgeDays monthlyRequests'.split(' ');
+  const allowed = 'title keywords requireAll exclude prefer kinds feeds academic codeChecks deep browserTopic frequency runAt weekday at timezone limit maxAgeDays monthlyRequests'.split(' ');
   requireDigest(input && Object.getPrototypeOf(input)===Object.prototype && Object.keys(input).every(k=>allowed.includes(k)), 'invalid_fields');
   const {title,keywords,requireAll=[],exclude=[],prefer=[],academic=[],codeChecks=0,kinds=academic?.length?[]:['articles'],feeds=[],frequency='weekly',
-    weekday=1,at='09:00',timezone='Asia/Shanghai',limit=5,maxAgeDays=null,monthlyRequests=academic?.length ? Math.min(100,(feeds?.length+academic.length+codeChecks*2)*(frequency==='once'?1:32)) : feeds?.length ? 32 : 0}=input;
+    weekday=1,at='09:00',timezone='Asia/Shanghai',limit=5,maxAgeDays=null,monthlyRequests=academic?.length ? Math.min(100,(feeds?.length+academic.length+(input.deep?0:codeChecks*2))*(frequency==='once'?1:32)) : feeds?.length ? 32 : 0}=input;
   const topics=words(keywords), required=words(requireAll), removed=words(exclude), selected=words(kinds,3);
   requireDigest(topics.length && ![...topics,...required].some(t=>removed.includes(t)), 'check_keywords');
   requireDigest(selected.every(k=>['articles','authors','opportunities'].includes(k)),'invalid_kind');
@@ -39,7 +40,17 @@ export function digestProfile(input) {
   requireDigest(!routes.some(r=>r.provider==='arxiv') || !approved.some(url=>new URL(url).hostname==='rss.arxiv.org'),'duplicate_arxiv_source');
   integer(codeChecks,0,5);
   if(codeChecks) requireDigest(!approved.length && !selected.length && routes.some(r=>r.provider==='arxiv'||r.provider==='openalex'),'invalid_code_scope');
-  const requests=approved.length+routes.length+codeChecks*2;
+  let deep;
+  if(Object.hasOwn(input,'deep')){
+    const d=input.deep;
+    requireDigest(d&&Object.getPrototypeOf(d)===Object.prototype&&Object.keys(d).every(k=>['webQueries','preferences','omit'].includes(k))
+      && !selected.length&&!approved.length&&routes.length&&routes.every(r=>['arxiv','openalex'].includes(r.provider))
+      && limit<=5 && codeChecks<=limit && !Object.hasOwn(input,'browserTopic'),'invalid_deep_scope');
+    const omit=d.omit??[];
+    requireDigest(Array.isArray(omit)&&omit.length<=100&&omit.every(v=>typeof v==='string'&&/^\d{2}(?:0[1-9]|1[0-2])\.\d{4,5}$/.test(v)),'invalid_omissions');
+    deep={webQueries:integer(d.webQueries??0,0,5),preferences:normalizePreferences(d.preferences),omit:[...new Set(omit)]};
+  }
+  const requests=approved.length+routes.length+(deep?0:codeChecks*2);
   requireDigest(timezone==='Asia/Shanghai','invalid_schedule');
   let schedule;
   if (frequency==='once') {
@@ -60,7 +71,7 @@ export function digestProfile(input) {
     try {browserPlan(topic);} catch {requireDigest(false,'invalid_browser_topic');}
     browser={browserTopic:topic};
   }
-  return {...browser,title:clean(title,100),keywords:topics,requireAll:required,exclude:removed,prefer:words(prefer),
+  return {...browser,...(deep?{deep}:{}),title:clean(title,100),keywords:topics,requireAll:required,exclude:removed,prefer:words(prefer),
     kinds:selected,feeds:approved,...(routes.length?{academic}:{}),...(codeChecks?{codeChecks}:{}),frequency,...schedule,timezone,limit:integer(limit,1,10),
     maxAgeDays:maxAgeDays===null ? null : integer(maxAgeDays,1,365),
     monthlyRequests:integer(monthlyRequests,requests,requests ? 100 : 0)};

@@ -1,3 +1,6 @@
+import {shortlist,review} from './discovery-deep.mjs';
+import {applyFeedback,normalizePreferences,personalize} from './discovery-feedback.mjs';
+import {reviewHTML} from './discovery-review-html.mjs';
 import {reviewPapers,selectReviewedDigest} from './discovery-code.mjs';
 import {readCode,failureDetails,providerGate,readResearch,researchError,researchStatus,reviewResearch} from './discovery-research.mjs';
 import {DatabaseSync} from 'node:sqlite';
@@ -12,7 +15,9 @@ import {digestHTML} from './social-digest-report.mjs';
 
 const iso=ms=>new Date(ms).toISOString();
 const terms={costCny:0,delivery:'local_inbox',network:'reviewed_feeds_only',autoRetry:false};
-const termsFor=profile=>profile.browserTopic ? {...terms,network:'authorized_browser_host',platforms:['xiaohongshu','zhihu'],
+const termsFor=profile=>profile.deep ? {...terms,network:'public_paper_index_and_host',runner:'codex_deep',
+    maxRequestsPerSlot:profile.academic.length,hostSearches:profile.deep.webQueries,hostPapers:profile.limit,
+    hostCodeChecks:profile.codeChecks??0,anonymous:true} : profile.browserTopic ? {...terms,network:'authorized_browser_host',platforms:['xiaohongshu','zhihu'],
   runner:'browser_host',maxSessionsPerSlot:1,maxReadsPerSlot:16} : profile.academic?.length ? {...terms,runner:'watch_or_tick',
     network:profile.feeds.length?'public_academic_and_reviewed_feeds':'public_academic_api',
     maxRequestsPerSlot:profile.academic.length+profile.feeds.length+2*(profile.codeChecks??0),anonymous:true,
@@ -54,7 +59,7 @@ async function readRoute({spec,url},fetchResearch,fetchFeed,signal,beforeGet) {
 // Standalone public search does not open the subscription store or mark items seen.
 export async function discoverResearch(input,{fetchResearch=readResearch,fetchCode=readCode,clock=Date.now,signal}={}) {
   const profile=digestProfile(input);
-  requireDigest(profile.academic?.length && !profile.feeds.length && !profile.kinds.length,'academic_only');
+  requireDigest(!profile.deep && profile.academic?.length && !profile.feeds.length && !profile.kinds.length,'academic_only');
   const items=[],sources=[],issues=[];
   for(const route of reviewResearch(profile.academic)){
     const {spec,url}=route;
@@ -88,6 +93,9 @@ export function openDigest({directory,sourceRoot,clock=Date.now,local=importDige
     "CREATE UNIQUE INDEX IF NOT EXISTS one_active_job ON runs(id) WHERE state='running';"+
     "CREATE UNIQUE INDEX IF NOT EXISTS unique_slot ON runs(id,rev,slot) WHERE mode='scheduled';"+
     "CREATE UNIQUE INDEX IF NOT EXISTS browser_slot ON runs(id,rev,slot) WHERE mode='browser';"+
+    "CREATE TABLE IF NOT EXISTS deep_packets(run TEXT PRIMARY KEY,packet TEXT);"+
+    "CREATE TABLE IF NOT EXISTS deep_feedback(id TEXT PRIMARY KEY,prefs TEXT,votes TEXT);"+
+    "CREATE UNIQUE INDEX IF NOT EXISTS deep_slot ON runs(id,rev,slot) WHERE mode='deep';"+
     "CREATE TABLE IF NOT EXISTS requests(id TEXT,run TEXT,source TEXT,month TEXT,at INTEGER,result TEXT,PRIMARY KEY(run,source));"+
     "CREATE INDEX IF NOT EXISTS requests_by_source ON requests(source,at);"+
     "CREATE TABLE IF NOT EXISTS seen(id TEXT,url TEXT,version TEXT,observed INTEGER,run TEXT,PRIMARY KEY(id,url,version));"+
@@ -154,6 +162,8 @@ export function openDigest({directory,sourceRoot,clock=Date.now,local=importDige
       }
       // Old results can neither publish nor charge new requests after this revision.
       exec("UPDATE runs SET state='superseded',finished=? WHERE id=? AND state='running'",iso(now),id);
+      if(action==='edit'||action==='cancel')exec('DELETE FROM deep_feedback WHERE id=?',id);
+      exec('DELETE FROM deep_packets WHERE run IN (SELECT run FROM runs WHERE id=?)',id);
       const queue=action==='edit'||action==='cancel'?'[]':row.queue;
       exec('UPDATE subscriptions SET rev=rev+1,state=?,profile=?,due=?,queue=? WHERE id=?',state,profile,due,queue,id);
       return log(id,now);
@@ -176,7 +186,8 @@ export function openDigest({directory,sourceRoot,clock=Date.now,local=importDige
   }
   function expire(now) {
     expireOnce(now);
-    exec("UPDATE runs SET state='interrupted',finished=? WHERE state='running' AND started<=CASE WHEN mode='browser' THEN ? ELSE ? END",iso(now),iso(now-browserWindowMs),iso(now-300000));
+    exec("UPDATE runs SET state='interrupted',finished=? WHERE state='running' AND started<=CASE WHEN mode IN ('browser','deep') THEN ? ELSE ? END",iso(now),iso(now-browserWindowMs),iso(now-300000));
+    exec("DELETE FROM deep_packets WHERE run NOT IN (SELECT run FROM runs WHERE state='running')");
   }
   function claim(id,mode,expectedRev) {
     return tx(()=>{
@@ -186,6 +197,7 @@ export function openDigest({directory,sourceRoot,clock=Date.now,local=importDige
       if(expectedRev!==undefined)requireDigest(row.rev===expectedRev,'plan_changed');
       const scheduled=mode!=='manual';
       const profile=digestProfile(JSON.parse(row.profile));
+      requireDigest(Boolean(profile.deep)===(mode==='deep'),'wrong_runner');
       requireDigest(Boolean(profile.browserTopic)===(mode==='browser'),'wrong_runner');
       requireDigest(profile.frequency!=='once' || scheduled,'wrong_runner');
       if (scheduled && (row.state!=='active'||!row.due||row.due>iso(now))) return null;
@@ -260,7 +272,7 @@ export function openDigest({directory,sourceRoot,clock=Date.now,local=importDige
     });
   }
   async function run(id,mode='manual',{signal,expectedRev}={},round=null) {
-    requireDigest(['manual','scheduled'].includes(mode),'invalid_mode');
+    requireDigest(['manual','scheduled','deep'].includes(mode),'invalid_mode');
     const job=claim(id,mode,expectedRev);
     if(!job) return null;
     try {
@@ -304,6 +316,7 @@ export function openDigest({directory,sourceRoot,clock=Date.now,local=importDige
         }
         if(reserved)setResult(job,url,result);
       }
+      if(mode==='deep')return holdDeep(job,input);
       if(job.profile.academic && current(job)){
         // A tick may share the same fetched rows between subscriptions. The
         // approved GitHub checks and their evidence belong to this job alone.
@@ -321,8 +334,11 @@ export function openDigest({directory,sourceRoot,clock=Date.now,local=importDige
   async function tick(options={}) {
     const now=clock(), results=[], round=new Map();
     tx(()=>expire(now));
-    if (options.id!==undefined) requireDigest(!JSON.parse(get(options.id).profile).browserTopic,'wrong_runner');
-    const due=all("SELECT id FROM subscriptions WHERE state='active' AND due<=? AND json_extract(profile,'$.browserTopic') IS NULL "+
+    if(options.id!==undefined){
+      const profile=JSON.parse(get(options.id).profile);
+      requireDigest(!profile.browserTopic&&!profile.deep,'wrong_runner');
+    }
+    const due=all("SELECT id FROM subscriptions WHERE state='active' AND due<=? AND json_extract(profile,'$.browserTopic') IS NULL AND json_extract(profile,'$.deep') IS NULL "+
       "AND (? IS NULL OR id=?) ORDER BY due,id",iso(now),options.id??null,options.id??null);
     for(const {id} of due) {
       if(options.signal?.aborted) break;
@@ -334,6 +350,139 @@ export function openDigest({directory,sourceRoot,clock=Date.now,local=importDige
       }
     }
     return results;
+  }
+  // A deep slot is claimed before index I/O. The validated input stays local
+  // until the host has read the papers. No intermediate list goes to "seen".
+  function feedbackProfile(id,profile) {
+    const row=one('SELECT prefs,votes FROM deep_feedback WHERE id=?',id);
+    return {preferences:row?JSON.parse(row.prefs):profile.deep.preferences,state:row?JSON.parse(row.votes):{}};
+  }
+  function saveFeedback(id,preferences,state) {
+    exec('INSERT OR REPLACE INTO deep_feedback VALUES(?,?,?)',id,JSON.stringify(preferences),JSON.stringify(state));
+  }
+  function feedbackFor(run){
+    const {id,report}=inbox(run),profile=JSON.parse(get(id).profile);
+    const rev=one('SELECT rev FROM runs WHERE run=?',run).rev;
+    // Pausing or completing doesn't change scope. An edit starts a new scope.
+    requireDigest(profile.deep && report.deliveryRun===run &&
+      !one("SELECT 1 FROM events WHERE id=? AND rev>? AND state='pending_authorization'",id,rev),'feedback_scope_changed');
+    return {id,report,...feedbackProfile(id,profile)};
+  }
+  function personalized(run){
+    const {id,report,preferences,state}=feedbackFor(run);
+    const picks=personalize(report.picks.map((p,i)=>({...p,originalRank:i+1})),preferences,state);
+    return {id,run,picks,preferences,feedbackCount:Object.keys(state).length};
+  }
+  function rate(run,position,action){
+    return tx(()=>{
+      const {id,report,preferences,state}=feedbackFor(run);
+      requireDigest(Number.isInteger(position)&&position>0&&position<=report.picks.length,'bad_rank');
+      saveFeedback(id,preferences,applyFeedback(state,report.picks[position-1],action));
+      return personalized(run);
+    });
+  }
+  function preferences(id,values){
+    return tx(()=>{
+      const profile=JSON.parse(get(id).profile);
+      requireDigest(profile.deep,'wrong_runner');
+      const current=feedbackProfile(id,profile);
+      if(values!==undefined){
+        current.preferences=normalizePreferences(values);
+        saveFeedback(id,current.preferences,current.state);
+      }
+      return {id,preferences:current.preferences,feedbackCount:Object.keys(current.state).length};
+    });
+  }
+  function deepJob(run){
+    const row=one("SELECT * FROM runs WHERE run=? AND mode='deep' AND state='running'",run);
+    requireDigest(row&&current(row),'inactive_deep_run');
+    const sub=get(row.id),profile=JSON.parse(sub.profile);
+    const expires=Date.parse(profile.frequency==='once'?row.slot:row.started)+browserWindowMs;
+    requireDigest(clock()<expires,'expired_deep_run');
+    const data=one('SELECT packet FROM deep_packets WHERE run=?',run);
+    requireDigest(data,'collecting');
+    const pool=JSON.parse(data.packet);
+    return {...row,started:Date.parse(row.started),due:sub.due,expires,profile,pool,...feedbackProfile(row.id,profile)};
+  }
+  function excludeDeep(job){
+    const {seen,hidden}=exclusionInfo(job.id,job.profile),omit=new Set(job.profile.deep.omit);
+    return (id,version)=>{
+      const key='https://arxiv.org/abs/'+id;
+      return hidden.has(key)||omit.has(id)||job.state[id]?.action==='hide'||
+        (seen.has(key)&&(!version||version<=(seen.get(key).paperVersion??0)));
+    };
+  }
+  function deepPool(run){
+    const job=deepJob(run),exclude=excludeDeep(job);
+    const {candidates,counts}=shortlist({pool:job.pool},clock());
+    const versions=new Map(job.pool.items.map(x=>[x.academic.id,x.academic.version]));
+    const available=candidates.filter(c=>!exclude(c.id,versions.get(c.id)));
+    const ranked=personalize(available,job.preferences,job.state);
+    return {stage:'needs_review',id:job.id,rev:job.rev,run,slot:job.slot,started:iso(job.started),expires:iso(job.expires),
+      title:job.profile.title,keywords:job.profile.keywords,limit:job.profile.limit,codeChecks:job.profile.codeChecks??0,
+      webQueries:job.profile.deep.webQueries,preferences:job.preferences,feedbackCount:Object.keys(job.state).length,
+      sources:job.pool.sources,issues:job.pool.issues,counts:{...counts,available:ranked.length},candidates:ranked};
+  }
+  async function deepStart(id,rev){
+    requireDigest(Number.isSafeInteger(rev)&&rev>0,'invalid_revision');
+    return await run(id,'deep',{expectedRev:rev})??{stage:'not_due_or_already_claimed'};
+  }
+  function holdDeep(job,input){
+    return tx(()=>{
+      const now=clock();
+      expire(now);
+      requireDigest(current(job),'inactive_deep_run');
+      const {profile,run}=job;
+      const pool={profile,items:[],sources:input.sources,issues:input.issues,asOf:iso(now)};
+      let size=0;
+      for(const item of input.items){
+        const bytes=Buffer.byteLength(JSON.stringify(item))+1;
+        if(pool.items.length>=1200||size+bytes>3500000){
+          pool.issues.push('本期候选超过容量，部分未纳入。');break;
+        }
+        size+=bytes;pool.items.push(item);
+      }
+      exec('INSERT INTO deep_packets VALUES(?,?)',run,JSON.stringify(pool));
+      return deepPool(run);
+    });
+  }
+  function deepFinish(run,packet) {
+    return tx(()=>{
+      const job=deepJob(run),{id,profile,pool}=job,now=clock();
+      requireDigest(packet&&Object.keys(packet).every(k=>['web','queries','reviews','issues'].includes(k)),'invalid_packet_fields');
+      const {web=[],queries=[],reviews=[],issues=[]}=packet;
+      requireDigest(Array.isArray(queries)&&queries.length<=profile.deep.webQueries&&
+        Array.isArray(web)&&web.length<=profile.limit&&Array.isArray(reviews)&&reviews.length<=profile.limit,'host_budget_exceeded');
+      const allowedIssues=['search_unavailable','fulltext_unavailable','repo_unavailable','no_new_papers'];
+      requireDigest(Array.isArray(issues)&&issues.length<=4&&issues.every(s=>allowedIssues.includes(s)),'invalid_host_issue');
+      const exclude=excludeDeep(job);
+      for(const item of [...web,...reviews]){
+        const at=Date.parse(item.observedAt);
+        requireDigest(at>=job.started&&at<=now,'stale_host_evidence');
+      }
+      for(const item of web){
+        requireDigest(!exclude(item.id,item.version),'already_seen_or_hidden');
+        const indexed=pool.items.filter(x=>x.academic.id===item.id);
+        requireDigest(indexed.length||queries.length,'unapproved_web_addition');
+        requireDigest(indexed.every(x=>!x.academic.version||Number(x.academic.version)<=item.version),'older_paper_version');
+      }
+      const report=review({pool,web,queries,reviews},now);
+      report.picks=personalize(report.picks,job.preferences,job.state);
+      report.deliveryRun=run;
+      report.feedbackCount=Object.keys(job.state).length;
+      report.issues.push(...issues);
+      if(!report.picks.length && !pool.sources.some(x=>!x.error)&&!web.length) report.status='failed';
+      else if(issues.length)report.status='partial';
+      const html=reviewHTML(report);
+      exec('UPDATE runs SET state=?,finished=?,report=?,html=? WHERE run=?',report.status,iso(now),JSON.stringify(report),html,run);
+      for(const p of report.picks){
+        exec('INSERT INTO seen VALUES(?,?,?,?,?)',id,p.url,hash([p.id,p.version]),Date.parse(p.observedAt),run);
+        exec('INSERT INTO paper_versions VALUES(?,?,?) ON CONFLICT(id,url) DO UPDATE SET version=max(version,excluded.version)',id,p.url,p.version);
+      }
+      exec('DELETE FROM deep_packets WHERE run=?',run);
+      if(profile.frequency==='once')complete(id,now);
+      return {id,run,state:report.status,report};
+    });
   }
   // Host-driven browser subscriptions are never invoked by the local worker.
   // The same slot cannot be reopened after a crash, login wall or user pause.
@@ -407,7 +556,7 @@ export function openDigest({directory,sourceRoot,clock=Date.now,local=importDige
       requests:all('SELECT run,source,at,result FROM requests WHERE id=? ORDER BY rowid DESC LIMIT 50',id)
     };
   }
-  return {propose,change,run,tick,browserClaim,browserFinish,inbox,unread,markRead,feedback,heartbeat,list,history,
+  return {propose,change,run,tick,deepStart,deepPool,deepFinish,personalized,preferences,rate,browserClaim,browserFinish,inbox,unread,markRead,feedback,heartbeat,list,history,
     show(id){return tx(()=>{expireOnce(clock(),id);return describe(get(id));});},
     close(){exec('DELETE FROM workers WHERE worker=?',worker);db.close();}};
 }

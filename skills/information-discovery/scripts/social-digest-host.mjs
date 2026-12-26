@@ -21,6 +21,7 @@ const hostArgs=['--review'];
 
 async function dispatch() {
   const profile=digest('--show',id);
+  assert(!profile.profile.deep,'use_deep_start');
   const academic=cmd==='--academic'||cmd==='--push';
   if(cmd==='--push') {
     const done=profile.profile.frequency==='once' && profile.state==='completed';
@@ -129,7 +130,7 @@ function notice(run=delivery) {
   const academic=Boolean(profile.profile.academic?.length);
   const completed=academic && profile.state==='completed' && profile.profile.frequency==='once';
   if(academic && profile.state!=='active' && !completed)return output({stage:'inactive'});
-  const latest=digest('--history',id).runs.find(r=>academic ? r.mode==='scheduled' &&
+  const latest=digest('--history',id).runs.find(r=>academic ? r.mode===(profile.profile.deep?'deep':'scheduled') &&
     (completed ? r.rev===profile.rev-1 && r.slot===profile.profile.runAt : r.rev===profile.rev) : r.mode==='browser');
   if(!latest || !['ok','partial','failed'].includes(latest.state)) return output({stage:latest?.state??'not_started'});
   if(publish) assert(latest.run===run,'wrong_run');
@@ -138,7 +139,13 @@ function notice(run=delivery) {
   const raw={id,run:latest.run,stage:latest.state,items:receipt.report.picks,issues:receipt.report.issues,file:receipt.file??null};
   if(academic) {
     raw.sources=receipt.report.sources??[];
-    raw.scope=profile.profile.codeChecks?'公开元数据与论文摘要，按需核对 README，未执行代码或实验。':'仅使用公开元数据、论文摘要和版本说明，覆盖范围见各条目。';
+    if(profile.profile.deep){
+      assert(receipt.report.deliveryRun===latest.run&&receipt.report.mode==='host_judgment','wrong_deep_run');
+      raw.counts=receipt.report.counts;
+      raw.scope=receipt.report.scope;
+      raw.feedbackCount=receipt.report.feedbackCount;
+      if(publish)assert(Date.now()<Date.parse(completed?latest.slot:latest.started)+1800000,'stale_delivery');
+    }else raw.scope=profile.profile.codeChecks?'公开元数据与论文摘要，按需核对 README，未执行代码或实验。':'仅使用公开元数据、论文摘要和版本说明，覆盖范围见各条目。';
     if(!raw.items.length && raw.stage==='ok')return output({...raw,stage:'no_updates'});
     if(publish) assert(Date.now()>=Date.parse(latest.finished) && Date.now()-Date.parse(latest.finished)<1800000,'stale_delivery');
   }
@@ -165,7 +172,7 @@ function notice(run=delivery) {
     }
     // Only the triggered Codex turn should take this one-use handoff.
     // Record preparation separately from host completion or delivery.
-    const request={id,run:latest.run,requestedAt:new Date().toISOString(),state:'prepared_for_thread',userRead:false};
+    const request={id,run:latest.run,...(profile.profile.deep?{file:raw.file,urls:raw.items.map(p=>p.url),rev:latest.rev}:{}),requestedAt:new Date().toISOString(),state:'prepared_for_thread',userRead:false};
     try {writeFileSync(join(root,'codex-handoff-'+latest.run+'.json'),JSON.stringify(request),{flag:'wx',mode:0o600});}
     catch(e) {
       if(e.code==='EEXIST') return output({stage:'already_prepared',run:latest.run});

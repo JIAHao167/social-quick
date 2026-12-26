@@ -69,6 +69,8 @@ $information-discovery 每周一北京时间 09:00 发一份具身智能与机�
 
 ## 定时投递
 
+以下用于普通摘要。深读计划及用户反馈见[定时深读与反馈](scheduled-review.md)。
+
 1. `D --list` 先查重。用户要创建订阅时用 `D --propose JSON`，说明关键词、时间、来源、请求上限、工作目录、渠道和设备要求。daily 或 weekly 用北京时间，weekday 数字 1–7。单次自动测试用 `"frequency":"once"` 和 `"runAt":"YYYY-MM-DDTHH:mm:ss.sssZ"`（换算的实际 UTC 时间），删除 weekday 和 at。只领取一次，过期 30 分钟后不补抓。即时单次查询仍用 --discover。
 2. 例中每轮至多 3 + 2 × 5 = 13 次匿名请求，所有渠道均无需付费账号。每月最多 100 次。周报示例允许 5 轮，日报可缩减来源或降低代码核对数量，额度用完时明确提示。失败的网络尝试计入额度，纯缓存读取不额外计费。不要启用 API 密钥，不自动扩充索引。
 3. 按 SKILL.md 取得授权后用 `D --activate ID APPROVAL`，记下激活结果中的 **id 和 rev**。本机收件箱使用 `D --watch` 或定时 `D --tick ID`，一次只选一种。手动 `D --run ID` 仅用于已激活的周期计划，会消耗额度并写入历史。
