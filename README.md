@@ -25,6 +25,20 @@ $skill-installer 请从 https://github.com/JIAHao167/social-quick/tree/main/skil
 
 ## 2. 发一句话试用
 
+### 按研究方向跨平台找经验
+
+```text
+$information-discovery 我是硕士，想申请英国或新加坡的机器人博士。帮我找申请人怎么选组、准备研究计划和面试的亲历文章。优先硕士后申博，其他路径请说明区别。
+```
+
+不限定来源时，Skill 会从双站阅读单出发，按方向和目的地选择中英文论坛、申请人博客、研究组访谈和学科社区。缺少某地或某种学位路径的直接经验时再补查。支持只要公开网页或只查指定站点。论文、正式招生要求和个人申请经历分开处理。
+
+[跨平台流程](skills/information-discovery/references/research-sources.md)使用当前 Codex 的网页检索和原文阅读能力。脚本负责选择查询、校验摘录、按案例去重、合并推荐和输出可筛选的本地 HTML。离线运行只会生成查询计划或复核本机记录。跨平台结果保留原始双站偏好的影响，公开网页不写入偏好库。限定双站时不额外检索公开网页。
+
+```sh
+node "skills/information-discovery/scripts/research-sources.mjs" --plan public master robotics,vision "UK,SG" unknown phd v3
+```
+
 ### 个性化申博与科研实习
 
 ```text
