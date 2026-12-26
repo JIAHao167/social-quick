@@ -75,7 +75,38 @@ function sourceOverview(report,render){
   return '<section class="source-list"><h2>本期检索范围</h2><ul>'+rows.join('')+'</ul></section>';
 }
 
-function entry(item, index, render, single) {
+// Project only the frozen counts from this receipt. Do not look up current
+// votes when re-exporting a past digest or handing it to the host.
+export function learningSummary({learning}) {
+  if (!learning) return null;
+  const {feedbackCount,paused,filtered,adjusted}=learning;
+  if (![feedbackCount,filtered,adjusted].every(n=>Number.isSafeInteger(n) && n>=0) ||
+      typeof paused!=='boolean' || (!feedbackCount && !paused)) return null;
+  return {feedbackCount,paused,filtered,adjusted};
+}
+
+function learningOverview(info, count) {
+  if (!info) return '';
+  const detail=info.paused?'本订阅的个性化排序已暂停。':
+    `本订阅有 ${info.feedbackCount} 条反馈。本期调整了 ${info.adjusted} 条候选的排序分，按反馈过滤了 ${info.filtered} 条。原始评分不变。`;
+  const hint=count && !info.paused?'<p class="by">请在对话中按本期序号反馈「收藏」「认可」「跳过」或「撤销」。</p>':'';
+  return '<section class="source-list"><h2>反馈与排序</h2><p>'+detail+'</p>'+hint+'</section>\n';
+}
+
+function learningDetail(item, rank) {
+  const {baseRank,baseScore,personalization}=item;
+  if (!item.academic || !Number.isFinite(personalization?.delta)) return '';
+  const {delta,reasons}=personalization;
+  const before=baseRank===null?'基础榜未入选':
+    Number.isSafeInteger(baseRank) && baseRank>0?'基础榜第 '+baseRank+' 名':'';
+  const parts=[before && before+' → 本期第 '+rank+' 名',
+    Number.isFinite(baseScore)?'原始分 '+baseScore.toFixed(2):'',
+    '排序调整 '+(delta>0?'+':'')+delta.toFixed(2)];
+  const why=Array.isArray(reasons)?reasons.filter(s=>typeof s==='string').map(esc).join('。'):'';
+  return '<p class="by">'+parts.filter(Boolean).join(' · ')+(why?'<br>'+why:'')+'</p>\n  ';
+}
+
+function entry(item, index, render, single, learning) {
   const num = pad(index+1);
   const title = esc(item.title || '无标题条目');
   const feed = item.kind==='feed';
@@ -105,7 +136,7 @@ function entry(item, index, render, single) {
   ${source?`<p class="by">${source}</p>`:''}
   ${detail?'<p class="by">'+detail+'</p>':''}
   <p class="why"><strong>推荐理由</strong>${esc(item.reason || '推荐依据待补充')}</p>
-  ${item.summary?`<p>${esc(item.summary)}</p>`:''}
+  ${learning && !learning.paused?learningDetail(item,index+1):''}${item.summary?`<p>${esc(item.summary)}</p>`:''}
   ${item.quote && !item.summary?.startsWith(item.quote)?`<blockquote><small>${feed?'订阅源摘录':'记录摘录'}</small>${esc(item.quote)}</blockquote>`:''}
   ${evidenceCard(item,render)}
   <div class="scope">
@@ -205,7 +236,8 @@ export function digestHTML(report) {
   const status = states.has(report.status) ? report.status : 'failed';
   const issues = report.issues || [];
   const picks = report.picks || [];
-  const entries = picks.map((item, index) => entry(item, index, render, report.mode==='discovery'));
+  const learning = learningSummary(report);
+  const entries = picks.map((item, index) => entry(item, index, render, report.mode==='discovery', learning));
   const counts = report.counts || {};
   const stats = [['本期推荐', picks.length], ['扫描', counts.scanned], ['匹配', counts.matched],
     ['重复', counts.duplicates], ['排除', counts.excluded], ['剩余', counts.remaining]];
@@ -236,7 +268,7 @@ export function digestHTML(report) {
   ${(report.notes || []).map(note=>'<p>'+esc(note)+'</p>').join('')}
 </header>
 ${issues.length || status !== 'ok' ? `<aside><strong>${warning}</strong>${issues.length ? `<ul>${issues.map(issue => `<li>${esc(issue)}</li>`).join('')}</ul>` : ''}</aside>` : ''}
-${sourceOverview(report,render)}
+${learningOverview(learning,picks.length)}${sourceOverview(report,render)}
 ${entries.length ? `<div class="grid">
   <nav aria-label="本期目录"><h2>本期目录</h2><ol>${entries.map(row => row.jump).join('')}</ol></nav>
   <section aria-label="推荐条目">${entries.map(row => row.card).join('\n')}</section>

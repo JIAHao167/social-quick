@@ -4,6 +4,7 @@ import {readFileSync,writeFileSync,existsSync,realpathSync,lstatSync} from 'node
 import {join,resolve,dirname,basename} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
+import {learningSummary} from '../src/social-digest-report.mjs';
 
 const scripts=dirname(fileURLToPath(import.meta.url));
 const root=resolve('social-quick-results');
@@ -145,7 +146,16 @@ function notice(run=delivery) {
       raw.scope=receipt.report.scope;
       raw.feedbackCount=receipt.report.feedbackCount;
       if(publish)assert(Date.now()<Date.parse(completed?latest.slot:latest.started)+1800000,'stale_delivery');
-    }else raw.scope=profile.profile.codeChecks?'公开元数据与论文摘要，按需核对 README，未执行代码或实验。':'仅使用公开元数据、论文摘要和版本说明，覆盖范围见各条目。';
+    }else {
+      raw.scope=profile.profile.codeChecks?'公开元数据与论文摘要，按需核对 README，未执行代码或实验。':'仅使用公开元数据、论文摘要和版本说明，覆盖范围见各条目。';
+      const learning=learningSummary(receipt.report);
+      if(learning) {
+        raw.learning=learning;
+        // Rate the delivered position, even when the unpersonalized rank
+        // differs or the entry missed the unpersonalized cut entirely.
+        raw.items=raw.items.map((item,i)=>({...item,originalRank:i+1}));
+      }
+    }
     if(!raw.items.length && raw.stage==='ok')return output({...raw,stage:'no_updates'});
     if(publish) assert(Date.now()>=Date.parse(latest.finished) && Date.now()-Date.parse(latest.finished)<1800000,'stale_delivery');
   }
@@ -172,7 +182,7 @@ function notice(run=delivery) {
     }
     // Only the triggered Codex turn should take this one-use handoff.
     // Record preparation separately from host completion or delivery.
-    const request={id,run:latest.run,...(profile.profile.deep?{file:raw.file,urls:raw.items.map(p=>p.url),rev:latest.rev}:{}),requestedAt:new Date().toISOString(),state:'prepared_for_thread',userRead:false};
+    const request={id,run:latest.run,...(academic?{file:raw.file,urls:raw.items.map(p=>p.url),rev:latest.rev}:{}),requestedAt:new Date().toISOString(),state:'prepared_for_thread',userRead:false};
     try {writeFileSync(join(root,'codex-handoff-'+latest.run+'.json'),JSON.stringify(request),{flag:'wx',mode:0o600});}
     catch(e) {
       if(e.code==='EEXIST') return output({stage:'already_prepared',run:latest.run});

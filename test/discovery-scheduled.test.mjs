@@ -218,6 +218,22 @@ test('a direct omission applies to web additions and an empty host result never 
   assert.deepEqual(report.picks,[]);
   assert.equal(db.show(a.id).state,'completed');
 });
+test('pausing a deep review restores the evidence order while feedback ranks still refer to the delivered edition',async t=>{
+  const ctx=fixture(t),{db}=ctx;
+  ctx.papers=[paper,extra];
+  const {id,rev}=ctx.activate({frequency:'once',runAt:iso(ctx.now),limit:2,codeChecks:2},{webQueries:0});
+  db.learn(id,{rev,revision:0,changes:[{title:title(extra),url:abs(extra),action:'save'}]});
+  const {run}=await db.deepStart(id,rev);
+  const entries=[packet(ctx),packet(ctx,extra)];
+  const out=db.deepFinish(run,{web:entries.flatMap(e=>e.web),reviews:entries.flatMap(e=>e.reviews)});
+  assert.deepEqual(out.report.picks.map(p=>p.id),[extra,paper]);
+  db.learning(id,'pause');
+  assert.deepEqual(db.personalized(run).picks.map(p=>[p.id,p.originalRank]),[[paper,2],[extra,1]]);
+  db.learning(id,'resume');
+  assert.deepEqual(db.rate(run,1,'undo').picks.map(p=>p.id),[paper,extra]);
+  assert.deepEqual(db.inbox(run).report,out.report);
+});
+
 
 test('portable host hands a deep edition to the thread once and keeps feedback out of the receipt',async t=>{
   const {execFileSync}=await import('node:child_process');

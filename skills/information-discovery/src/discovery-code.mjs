@@ -48,7 +48,7 @@ export function readmeReceipt(repo,raw,capturedAt){
 // time alone doesn't invalidate a receipt; a changed version or abstract does.
 const evidenceKey=p=>JSON.stringify([p.url,p.academic.id,p.academic.version,p.academic.provider,
   p.academic.updatedAt,p.academic.repoHint,p.title,p.body]);
-export async function reviewPapers(profile,input,{clock=Date.now,signal,fetchCode=readCode,beforeGet,afterGet,seen,hidden,backlog=[]}={}){
+export async function reviewPapers(profile,input,{clock=Date.now,signal,fetchCode=readCode,beforeGet,afterGet,seen,hidden,learning,backlog=[]}={}){
   const all=input.items.concat(backlog);
   const papers=all.filter(x=>x.academic?.type==='paper');
   if(!papers.length)return;
@@ -67,7 +67,7 @@ export async function reviewPapers(profile,input,{clock=Date.now,signal,fetchCod
   // identify the exact winning observation even for duplicate URLs/timestamps.
   const originals=new Map(papers.map(p=>[p.assessment,p]));
   const initial=all.map(x=>({...x}));
-  const {chosen}=selectDigest(profile,initial,{now:clock(),seen,hidden});
+  const {chosen}=selectDigest(profile,initial,{now:clock(),seen,hidden,learning});
   const picks=chosen.filter(c=>c.item.academic?.type==='paper');
   const pending=picks.filter(c=>!c.item.assessment.reused);
   const checked=new Map(),stats={source:'github',mode:'verification',count:0,lookups:0,readmes:0,received:0,bound:0,failures:0};
@@ -144,8 +144,25 @@ export function selectReviewedDigest(profile,items,options,review){
   const {initial,originals}=review;
   const result=selectDigest(profile,initial,options);
   const restore=item=>originals.get(item.assessment)??item;
-  const selected=result.chosen.map(c=>restore(c.item));
+  const selectedBeforeChecks=result.chosen;
+  const selected=selectedBeforeChecks.map(c=>restore(c.item));
   result.chosen=selectDigest(profile,selected,options).chosen;
+  if(result.report.learning){
+    // Both arms freeze membership before checks. Reuse exactly the evidence
+    // available in this run, never charge for extra counterfactual checks.
+    const neutral={...options,learning:undefined};
+    const control=selectDigest(profile,initial,neutral).chosen.map(c=>restore(c.item));
+    const baseline=selectDigest(profile,control,neutral).chosen;
+    result.report.baseline=baseline.map(c=>({url:c.pick.url,title:c.pick.title,score:c.score}));
+    const ranks=new Map(baseline.map((c,i)=>[c.pick.url,i+1]));
+    const changed=new Map(result.chosen.map(c=>[c.pick.url,c.pick.personalization?.delta]));
+    for(const c of result.chosen)c.pick.baseRank=ranks.get(c.pick.url)??null;
+    for(const {pick} of selectedBeforeChecks){
+      const delta=changed.get(pick.url);
+      if(delta!==undefined)result.report.learning.adjusted+=Number(!!delta)-Number(!!pick.personalization?.delta);
+    }
+    result.report.notes.push('两榜先选名单，再用本次实际取得的代码证据调整各自榜内顺序。未额外核查基础榜。');
+  }
   result.report.picks=result.chosen.map(c=>c.pick);
   const reused=result.report.picks.filter(p=>p.assessment?.reused).length;
   if(reused)result.report.notes.push(reused+' 篇沿用历史 README 记录，原核查时间见明细。');

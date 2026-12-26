@@ -15,7 +15,8 @@ const usage={
   input:'Use a JSON object or - for UTF-8 JSON on stdin. Plans use Beijing time. Node >=22.13.',
   sample:{title:'研究动态',keywords:['robotics','机器人'],kinds:['articles','authors'],frequency:'weekly',weekday:1,at:'09:00',limit:5},
   academicSample:{title:'机器人学习',keywords:['robot learning','lerobot'],academic:[{"source":"arxiv","query":"robot learning","categories":["cs.RO"]},{"source":"github","query":"robot learning"},{"source":"github","repo":"huggingface/lerobot"}]},
-  commands:['--deep-start ID REV','--deep-pool RUN','--deep-finish RUN JSON','--rate RUN RANK ACTION','--preferences ID [JSON]','--personalized RUN','--discover JSON','--preview JSON','--propose JSON','--edit ID JSON','--list','--show ID','--activate ID APPROVAL',
+  feedback:'save / approve / skip / undo. Use the delivered rank, not the re-ranked position.',
+  commands:['--learn ID JSON','--learning ID [pause|resume|reset]','--deep-start ID REV','--deep-pool RUN','--deep-finish RUN JSON','--rate RUN RANK ACTION','--preferences ID [JSON]','--personalized RUN','--discover JSON','--preview JSON','--propose JSON','--edit ID JSON','--list','--show ID','--activate ID APPROVAL',
     '--run ID','--browser-claim ID','--browser-finish RUN SESSION_NAME_OR_blocked','--tick [ID]','--tick-rev ID REV','--watch [seconds]','--unread','--mark-read RUN','--history ID','--inbox RUN','--receipt RUN','--notify RUN','--hide RUN RANK','--unhide RUN RANK',
     '--pause ID','--resume ID APPROVAL','--cancel ID']
 };
@@ -40,7 +41,7 @@ function publish(result,html) {
 
 async function main() {
   if(!action || action==='--help') return print(usage);
-  const arity={'--deep-start':2,'--deep-pool':1,'--deep-finish':2,'--rate':3,'--preferences':second===undefined?1:2,'--personalized':1,'--discover':1,'--preview':1,'--propose':1,'--edit':2,'--list':0,'--show':1,'--activate':2,
+  const arity={'--learn':2,'--learning':second===undefined?1:2,'--deep-start':2,'--deep-pool':1,'--deep-finish':2,'--rate':3,'--preferences':second===undefined?1:2,'--personalized':1,'--discover':1,'--preview':1,'--propose':1,'--edit':2,'--list':0,'--show':1,'--activate':2,
     '--run':1,'--browser-claim':1,'--browser-finish':2,'--tick-rev':2,'--tick':first===undefined?0:1,'--watch':first===undefined?0:1,'--unread':0,'--mark-read':1,'--history':1,'--inbox':1,'--receipt':1,'--notify':1,'--hide':2,'--unhide':2,
     '--pause':1,'--resume':2,'--cancel':1};
   requireDigest(Object.hasOwn(arity,action) && process.argv.length===3+arity[action],'invalid_command');
@@ -52,6 +53,8 @@ async function main() {
   if(action==='--preview') return print(publish(previewDigest(sourceRoot,profile(first))));
   const store=openDigest({directory,sourceRoot});
   try {
+    if(action==='--learn')return print(store.learn(first,profile(second)));
+    if(action==='--learning')return print(store.learning(first,second));
     if(action==='--deep-start'){
       requireDigest(/^[1-9]\d{0,9}$/.test(second),'invalid_revision');
       return print(await store.deepStart(first,Number(second)));

@@ -1,5 +1,5 @@
 import {shortlist,review} from './discovery-deep.mjs';
-import {applyFeedback,normalizePreferences,personalize} from './discovery-feedback.mjs';
+import {applyFeedback,feedbackKey,normalizePreferences,personalize} from './discovery-feedback.mjs';
 import {reviewHTML} from './discovery-review-html.mjs';
 import {reviewPapers,selectReviewedDigest} from './discovery-code.mjs';
 import {readCode,failureDetails,providerGate,readResearch,researchError,researchStatus,reviewResearch} from './discovery-research.mjs';
@@ -8,12 +8,13 @@ import {randomUUID} from 'node:crypto';
 import {mkdirSync,lstatSync} from 'node:fs';
 import {join} from 'node:path';
 import {topics} from './social-quick.mjs';
-import {browserWindowMs,digestProfile,digestURL,hash,localDay,nextDigest,requireDigest,selectDigest} from './social-digest.mjs';
+import {browserWindowMs,digestProfile,digestURL,hash,localDay,nextDigest,requireDigest,selectDigest,rankDigestCandidates} from './social-digest.mjs';
 import {importDigestItems} from './social-digest-input.mjs';
 import {readDigestFeed} from './social-digest-feed.mjs';
 import {digestHTML} from './social-digest-report.mjs';
 
 const iso=ms=>new Date(ms).toISOString();
+const isAcademic=p=>!!p.academic?.length&&!p.feeds.length&&!p.kinds.length;
 const terms={costCny:0,delivery:'local_inbox',network:'reviewed_feeds_only',autoRetry:false};
 const termsFor=profile=>profile.deep ? {...terms,network:'public_paper_index_and_host',runner:'codex_deep',
     maxRequestsPerSlot:profile.academic.length,hostSearches:profile.deep.webQueries,hostPapers:profile.limit,
@@ -95,6 +96,7 @@ export function openDigest({directory,sourceRoot,clock=Date.now,local=importDige
     "CREATE UNIQUE INDEX IF NOT EXISTS browser_slot ON runs(id,rev,slot) WHERE mode='browser';"+
     "CREATE TABLE IF NOT EXISTS deep_packets(run TEXT PRIMARY KEY,packet TEXT);"+
     "CREATE TABLE IF NOT EXISTS deep_feedback(id TEXT PRIMARY KEY,prefs TEXT,votes TEXT);"+
+    "CREATE TABLE IF NOT EXISTS learning_control(id TEXT PRIMARY KEY,revision INTEGER NOT NULL,paused INTEGER NOT NULL);"+
     "CREATE UNIQUE INDEX IF NOT EXISTS deep_slot ON runs(id,rev,slot) WHERE mode='deep';"+
     "CREATE TABLE IF NOT EXISTS requests(id TEXT,run TEXT,source TEXT,month TEXT,at INTEGER,result TEXT,PRIMARY KEY(run,source));"+
     "CREATE INDEX IF NOT EXISTS requests_by_source ON requests(source,at);"+
@@ -162,7 +164,10 @@ export function openDigest({directory,sourceRoot,clock=Date.now,local=importDige
       }
       // Old results can neither publish nor charge new requests after this revision.
       exec("UPDATE runs SET state='superseded',finished=? WHERE id=? AND state='running'",iso(now),id);
-      if(action==='edit'||action==='cancel')exec('DELETE FROM deep_feedback WHERE id=?',id);
+      if(action==='edit'||action==='cancel'){
+        exec('DELETE FROM deep_feedback WHERE id=?',id);
+        exec('DELETE FROM learning_control WHERE id=?',id);
+      }
       exec('DELETE FROM deep_packets WHERE run IN (SELECT run FROM runs WHERE id=?)',id);
       const queue=action==='edit'||action==='cancel'?'[]':row.queue;
       exec('UPDATE subscriptions SET rev=rev+1,state=?,profile=?,due=?,queue=? WHERE id=?',state,profile,due,queue,id);
@@ -255,7 +260,7 @@ export function openDigest({directory,sourceRoot,clock=Date.now,local=importDige
       if(!current(job)) return {run,id,state:one('SELECT state FROM runs WHERE run=?',run).state};
       const {seen,hidden}=exclusionInfo(id,profile);
       const {report,chosen,backlog}=selectReviewedDigest(profile,input.items.concat(job.backlog),{
-        now,mode,nextAt:due,seen,hidden,issues:input.issues,success:input.success || !!job.backlog.length
+        now,mode,nextAt:due,seen,hidden,learning:isAcademic(profile)?feedbackProfile(id,profile):undefined,issues:input.issues,success:input.success || !!job.backlog.length
       },input.review);
       if(input.sources?.length)report.sources=input.sources;
       const html=digestHTML(report);
@@ -322,6 +327,7 @@ export function openDigest({directory,sourceRoot,clock=Date.now,local=importDige
         // approved GitHub checks and their evidence belong to this job alone.
         input.items=input.items.map(item=>item.academic?.type==='paper'?{...item}:item);
         input.review=await reviewPapers(job.profile,input,{clock,signal,fetchCode,backlog:job.backlog,...exclusionInfo(job.id,job.profile),
+          learning:isAcademic(job.profile)?feedbackProfile(job.id,job.profile):undefined,
           beforeGet:url=>permit(job,url),afterGet:(url,result)=>setResult(job,url,result)});
       }
       if(signal?.aborted) throw Error('aborted');
@@ -355,27 +361,94 @@ export function openDigest({directory,sourceRoot,clock=Date.now,local=importDige
   // until the host has read the papers. No intermediate list goes to "seen".
   function feedbackProfile(id,profile) {
     const row=one('SELECT prefs,votes FROM deep_feedback WHERE id=?',id);
-    return {preferences:row?JSON.parse(row.prefs):profile.deep.preferences,state:row?JSON.parse(row.votes):{}};
+    const control=one('SELECT revision,paused FROM learning_control WHERE id=?',id);
+    return {preferences:row?JSON.parse(row.prefs):profile.deep?.preferences??normalizePreferences(),
+      state:row?JSON.parse(row.votes):{},paused:!!control?.paused,revision:control?.revision??0};
+  }
+  function bumpFeedback(id,paused){
+    exec('INSERT INTO learning_control VALUES(?,1,?) ON CONFLICT(id) DO UPDATE SET revision=revision+1'+
+      (paused===undefined?'':',paused=excluded.paused'),id,Number(!!paused));
   }
   function saveFeedback(id,preferences,state) {
+    bumpFeedback(id);
     exec('INSERT OR REPLACE INTO deep_feedback VALUES(?,?,?)',id,JSON.stringify(preferences),JSON.stringify(state));
+  }
+  function scope(id){
+    const row=get(id),profile=JSON.parse(row.profile);
+    requireDigest(isAcademic(profile)&&row.state!=='cancelled','wrong_runner');
+    return {profile,rev:row.rev,...feedbackProfile(id,profile)};
+  }
+  function learning(id,command){
+    return tx(()=>{
+      const {rev,preferences,state,paused,revision}=scope(id);
+      requireDigest(command===undefined||['pause','resume','reset'].includes(command),'invalid_learning_command');
+      if(command==='pause'||command==='resume')bumpFeedback(id,command==='pause');
+      if(command==='reset')saveFeedback(id,preferences,{});
+      return {id,rev,revision:revision+Number(!!command),feedbackCount:command==='reset'?0:Object.keys(state).length,
+        paused:command==='pause'||(command!=='resume'&&paused)};
+    });
+  }
+  // Explicit calibration before a first delivery. Only public article/repository
+  // projections are accepted. No network access, source evidence or seen events.
+  function learn(id,batch){
+    return tx(()=>{
+      const {profile,rev,preferences,state,paused,revision}=scope(id);
+      requireDigest(batch?.rev===rev,'plan_changed');
+      requireDigest(batch.revision===revision,'feedback_changed');
+      requireDigest(!paused,'learning_paused');
+      requireDigest(Array.isArray(batch.changes)&&batch.changes.length>0&&batch.changes.length<=20,'invalid_feedback');
+      const keys=new Set();
+      let next=state;
+      for(const row of batch.changes){
+        requireDigest(row&&Object.keys(row).every(k=>['action','url','title','topics','summary'].includes(k))&&
+          ['save','approve','skip','undo'].includes(row.action)&&typeof row.url==='string'&&row.url.length<=200,'invalid_feedback');
+        const {url,title,topics=[],summary='',action}=row;
+        const paper=/^https:\/\/arxiv\.org\/abs\/(\d{4}\.\d{4,5})(?:v[1-9]\d{0,5})?$/.exec(url);
+        const repo=/^https:\/\/github\.com\/([^/]+\/[^/]+)$/.exec(url);
+        requireDigest((paper&&profile.academic.some(x=>x.source==='arxiv'||x.source==='openalex'))||
+          (repo&&profile.academic.some(x=>x.source==='github')),'unsupported_feedback_source');
+        requireDigest(typeof title==='string'&&title.trim()&&title.length<=500&&typeof summary==='string'&&summary.length<=240&&
+          !/[\p{Cc}\p{Cf}<>]|https?:|@|(?:github_pat_|gh[pousr]_|sk-[a-z\d_-]{12,}|(?:secret|token|password|cookie)\s*[:=])/iu.test(title+summary)&&
+          Array.isArray(topics)&&topics.length<=20&&topics.every(t=>typeof t==='string'&&/^[a-z0-9-]{1,50}$/i.test(t))&&
+          (paper?!topics.length&&!summary:title===repo[1]),'invalid_feedback');
+        const item={title,url,summary,academic:paper?{type:'paper',id:paper[1]}:{type:'repository',repo:repo[1],topics}};
+        const key=feedbackKey(item);
+        requireDigest(key&&!keys.has(key),'invalid_feedback');
+        keys.add(key);
+        next=applyFeedback(next,item,action);
+      }
+      saveFeedback(id,preferences,next);
+      return {id,rev,revision:revision+1,feedbackCount:Object.keys(next).length,paused};
+    });
   }
   function feedbackFor(run){
     const {id,report}=inbox(run),profile=JSON.parse(get(id).profile);
     const rev=one('SELECT rev FROM runs WHERE run=?',run).rev;
     // Pausing or completing doesn't change scope. An edit starts a new scope.
-    requireDigest(profile.deep && report.deliveryRun===run &&
+    requireDigest(isAcademic(profile) && get(id).state!=='cancelled' &&
+      (profile.deep?report.deliveryRun===run:['scheduled','manual'].includes(report.mode)) &&
       !one("SELECT 1 FROM events WHERE id=? AND rev>? AND state='pending_authorization'",id,rev),'feedback_scope_changed');
-    return {id,report,...feedbackProfile(id,profile)};
+    return {id,report,deep:!!profile.deep,...feedbackProfile(id,profile)};
   }
   function personalized(run){
-    const {id,report,preferences,state}=feedbackFor(run);
-    const picks=personalize(report.picks.map((p,i)=>({...p,originalRank:i+1})),preferences,state);
-    return {id,run,picks,preferences,feedbackCount:Object.keys(state).length};
+    const {id,report,preferences,state,paused,deep}=feedbackFor(run);
+    const items=report.picks.map((p,i)=>({...p,originalRank:i+1}));
+    if(deep)items.sort((a,b)=>(a.baseRank??a.originalRank)-(b.baseRank??b.originalRank));
+    const picks=deep?personalize(items,paused?{}:preferences,paused?{}:state):
+      rankDigestCandidates(items.map((pick,i)=>({pick,item:pick,score:pick.baseScore??-i,observed:Date.parse(pick.capturedAt)||0})),
+        items.length,{state,preferences,paused}).chosen.map(c=>c.pick);
+    if(!deep){
+      // This view contains only delivered items. Do not reinterpret their
+      // full-pool control ranks (including items originally outside top K).
+      const ranks=new Map((report.baseline??report.picks).map((x,i)=>[x.url,i+1]));
+      for(const pick of picks)pick.baseRank=ranks.get(pick.url)??null;
+    }
+    return {id,run,picks,preferences,paused,feedbackCount:Object.keys(state).length};
   }
   function rate(run,position,action){
     return tx(()=>{
-      const {id,report,preferences,state}=feedbackFor(run);
+      const {id,report,preferences,state,paused}=feedbackFor(run);
+      requireDigest(!paused||action==='undo','learning_paused');
       requireDigest(Number.isInteger(position)&&position>0&&position<=report.picks.length,'bad_rank');
       saveFeedback(id,preferences,applyFeedback(state,report.picks[position-1],action));
       return personalized(run);
@@ -383,9 +456,7 @@ export function openDigest({directory,sourceRoot,clock=Date.now,local=importDige
   }
   function preferences(id,values){
     return tx(()=>{
-      const profile=JSON.parse(get(id).profile);
-      requireDigest(profile.deep,'wrong_runner');
-      const current=feedbackProfile(id,profile);
+      const current=scope(id);
       if(values!==undefined){
         current.preferences=normalizePreferences(values);
         saveFeedback(id,current.preferences,current.state);
@@ -402,13 +473,15 @@ export function openDigest({directory,sourceRoot,clock=Date.now,local=importDige
     const data=one('SELECT packet FROM deep_packets WHERE run=?',run);
     requireDigest(data,'collecting');
     const pool=JSON.parse(data.packet);
-    return {...row,started:Date.parse(row.started),due:sub.due,expires,profile,pool,...feedbackProfile(row.id,profile)};
+    const feedback=feedbackProfile(row.id,profile);
+    return {...row,started:Date.parse(row.started),due:sub.due,expires,profile,pool,...feedback,
+      ...(feedback.paused?{state:{},preferences:normalizePreferences()}: {})};
   }
   function excludeDeep(job){
     const {seen,hidden}=exclusionInfo(job.id,job.profile),omit=new Set(job.profile.deep.omit);
     return (id,version)=>{
       const key='https://arxiv.org/abs/'+id;
-      return hidden.has(key)||omit.has(id)||job.state[id]?.action==='hide'||
+      return hidden.has(key)||omit.has(id)||['hide','skip'].includes(job.state[id]?.action)||
         (seen.has(key)&&(!version||version<=(seen.get(key).paperVersion??0)));
     };
   }
@@ -467,7 +540,8 @@ export function openDigest({directory,sourceRoot,clock=Date.now,local=importDige
         requireDigest(indexed.every(x=>!x.academic.version||Number(x.academic.version)<=item.version),'older_paper_version');
       }
       const report=review({pool,web,queries,reviews},now);
-      report.picks=personalize(report.picks,job.preferences,job.state);
+      report.baseline=report.picks.map(({url,title,points})=>({url,title,score:points}));
+      report.picks=personalize(report.picks.map((p,i)=>({...p,baseRank:i+1})),job.preferences,job.state);
       report.deliveryRun=run;
       report.feedbackCount=Object.keys(job.state).length;
       report.issues.push(...issues);
@@ -556,7 +630,7 @@ export function openDigest({directory,sourceRoot,clock=Date.now,local=importDige
       requests:all('SELECT run,source,at,result FROM requests WHERE id=? ORDER BY rowid DESC LIMIT 50',id)
     };
   }
-  return {propose,change,run,tick,deepStart,deepPool,deepFinish,personalized,preferences,rate,browserClaim,browserFinish,inbox,unread,markRead,feedback,heartbeat,list,history,
+  return {propose,change,run,tick,deepStart,deepPool,deepFinish,personalized,preferences,rate,learning,learn,browserClaim,browserFinish,inbox,unread,markRead,feedback,heartbeat,list,history,
     show(id){return tx(()=>{expireOnce(clock(),id);return describe(get(id));});},
     close(){exec('DELETE FROM workers WHERE worker=?',worker);db.close();}};
 }

@@ -1,4 +1,4 @@
-import {normalizePreferences} from './discovery-feedback.mjs';
+import {feedbackKey,personalize,normalizePreferences} from './discovery-feedback.mjs';
 import {reviewResearch} from './discovery-research.mjs';
 import {createHash} from 'node:crypto';
 import {topics as browserPlan} from './social-quick.mjs';
@@ -133,10 +133,10 @@ function version(item) {
   return hash(fields);
 }
 
-// No retained personal profile. "seen" is a per-subscription delivery ledger.
+// Feedback comes only from the supplied subscription. "seen" is a per-subscription delivery ledger.
 // All times are observation times unless a real publication time is available.
 export function selectDigest(profile,items,{now=Date.now(),mode='preview',nextAt=null,seen=new Map(),
-    hidden=new Set(),issues=[],success=true}={}) {
+    hidden=new Set(),issues=[],success=true,learning}={}) {
   const counts={scanned:items.length,matched:0,duplicates:0,excluded:0,remaining:0};
   const today=localDay(now), groups=new Map(), candidates=[];
   let undated=0;
@@ -198,21 +198,38 @@ export function selectDigest(profile,items,{now=Date.now(),mode='preview',nextAt
       change:history?'updated':'first',deadline:deadline||null,publishedAt:published===null?null:item.publishedAt,
       capturedAt:observed?item.capturedAt:null,coverage:coverageLabels[item.coverage]??item.coverage}});
   }
-  candidates.sort((a,b)=>b.score-a.score || b.observed-a.observed || a.pick.url.localeCompare(b.pick.url));
+  const ranking=rankDigestCandidates(candidates,profile.limit,learning);
+  const {chosen,remaining}=ranking;
+  counts.excluded+=ranking.learning?.filtered??0;
+  counts.matched=chosen.length+remaining.length;
+  counts.remaining=remaining.length;
+  const notes=undated?[undated+' 条匹配记录缺少可信日期，已按时间范围排除。']:[];
+  if (remaining.filter(c=>c.item.kind==='feed').length>300) issues=[...issues,'超过 300 条待选订阅源记录，只保留前 300 条供后续推荐。'];
+  const report={title:profile.title,asOf:new Date(now).toISOString(),timezone:profile.timezone,mode,
+    status:!success?'failed':issues.length?'partial':'ok',nextAt,counts,notes,issues:[...new Set(issues)],picks:chosen.map(c=>c.pick)};
+  if(ranking.learning){
+    report.learning=ranking.learning;
+    report.baseline=ranking.baseline;
+  }
+  return {report,chosen,backlog:remaining.filter(c=>c.item.kind==='feed').slice(0,300).map(c=>c.item)};
+}
+
+function selectTop(candidates,limit) {
+  const rankScore=c=>c.score+(c.pick.personalization?.delta??0);
+  candidates.sort((a,b)=>rankScore(b)-rankScore(a) || b.observed-a.observed || a.pick.url.localeCompare(b.pick.url));
   const chosen=[], sources=new Set(), authors=new Set();
   // In a narrow score band prefer a new publisher or author, never fill the
   // quota with an excluded entry. Unselected entries stay eligible.
-  counts.matched=candidates.length;
   const formats=new Set(candidates.map(c=>c.item.academic?.type).filter(Boolean));
-  while (candidates.length && chosen.length<profile.limit) {
+  while (candidates.length && chosen.length<limit) {
     // Reserve a slot per matching academic format when the limit allows it.
-    const needFormat=formats.size>0 && formats.size>=profile.limit-chosen.length;
+    const needFormat=formats.size>0 && formats.size>=limit-chosen.length;
     let best=0, bestAdjusted=-Infinity;
     for (const [idx,c] of candidates.entries()) {
       if (needFormat && !formats.has(c.item.academic?.type)) continue;
-      if (c.score<bestAdjusted) break;
+      if (rankScore(c)<bestAdjusted) break;
       const {source,author}=c.item;
-      const adjusted=c.score-(sources.has(source)?1:0)-(author && authors.has(fold(author))?2:0);
+      const adjusted=rankScore(c)-(sources.has(source)?1:0)-(author && authors.has(fold(author))?2:0);
       if (adjusted>bestAdjusted) { best=idx; bestAdjusted=adjusted; }
     }
     const [entry]=candidates.splice(best,1);
@@ -221,10 +238,34 @@ export function selectDigest(profile,items,{now=Date.now(),mode='preview',nextAt
     sources.add(entry.item.source);
     if(entry.item.author) authors.add(fold(entry.item.author));
   }
-  counts.remaining=candidates.length;
-  const notes=undated?[undated+' 条匹配记录缺少可信日期，已按时间范围排除。']:[];
-  if (candidates.filter(c=>c.item.kind==='feed').length>300) issues=[...issues,'超过 300 条待选订阅源记录，只保留前 300 条供后续推荐。'];
-  const report={title:profile.title,asOf:new Date(now).toISOString(),timezone:profile.timezone,mode,
-    status:!success?'failed':issues.length?'partial':'ok',nextAt,counts,notes,issues:[...new Set(issues)],picks:chosen.map(c=>c.pick)};
-  return {report,chosen,backlog:candidates.filter(c=>c.item.kind==='feed').slice(0,300).map(c=>c.item)};
+  return {chosen,remaining:candidates};
+}
+
+// Both arms use the same eligible rows, source quotas and diversity penalty.
+// Never write the preference delta into evidence scores, queue items or seen.
+export function rankDigestCandidates(rows,limit,learning) {
+  const stored=learning?.state??{},feedbackCount=Object.keys(stored).length;
+  const prefs=learning?.preferences??{};
+  const active=feedbackCount || prefs.prefer?.length || prefs.avoid?.length || learning?.paused;
+  const base=rows.map(c=>{
+    if(!c.pick.academic)return c;
+    const {personalization,baseRank,...pick}=c.pick;
+    return {...c,pick:{...pick,baseScore:c.score}};
+  });
+  if(!active)return selectTop(base,limit);
+  const baseline=selectTop([...base],limit).chosen.map(c=>({url:c.pick.url,title:c.pick.title,score:c.score}));
+  const ranks=new Map(baseline.map((r,i)=>[r.url,i+1]));
+  const eligible=base.filter(c=>feedbackKey(c.pick));
+  const evaluated=personalize(eligible.map(c=>c.pick),learning.paused?{}:prefs,learning.paused?{}:stored);
+  const signals=new Map(evaluated.map(p=>[p.url,p.personalization]));
+  let filtered=0,adjusted=0;
+  const ranked=[];
+  for(const c of base){
+    if(!feedbackKey(c.pick)){ranked.push(c);continue;}
+    const personalization=signals.get(c.pick.url);
+    if(!personalization){filtered++;continue;}
+    if(personalization.delta!==0)adjusted++;
+    ranked.push({...c,pick:{...c.pick,baseRank:ranks.get(c.pick.url)??null,personalization}});
+  }
+  return {...selectTop(ranked,limit),baseline,learning:{feedbackCount,paused:!!learning.paused,filtered,adjusted}};
 }
