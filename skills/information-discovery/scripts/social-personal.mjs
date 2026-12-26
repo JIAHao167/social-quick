@@ -13,10 +13,11 @@ if (cmd === '--check' && args.length === 1) {
   process.exit(0);
 }
 if (!['--start', '--plan'].includes(cmd))
-  throw Error('Use --start or --plan with stage fields regions year ra|phd, or --check DIRECTORY');
+  throw Error('Use --start or --plan with stage fields regions year ra|phd [v2[:options]], or --check DIRECTORY');
 const menu = routesFor(profileOf(args));
 if (cmd === '--plan') {
-  console.log(JSON.stringify({ fields: profileOf(args).fields, menu }));
+  const { fields, version } = profileOf(args);
+  console.log(JSON.stringify({ ...(version ? {version} : {}), fields, menu }));
   process.exit(0);
 }
 const path = resolve('social-quick-results');
@@ -30,7 +31,7 @@ let step,
   problem = '';
 const escape = (s) => String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 function render() {
-  const label = { search: '按背景检索', read: '原文与讨论', review: '宿主评价' };
+  const label = { search: '按背景检索', read: '原文与讨论', review: '宿主评价', focus: '选择补搜方向' };
   return (
     complete ??
     `<!doctype html><meta charset=utf-8><title>Information Discovery · 个性化博士资料</title>
@@ -87,7 +88,7 @@ const server = createServer(async (req, res) => {
       sequence: events.length + 1,
       type: step.type,
       at: new Date().toISOString(),
-      ...(['read', 'review'].includes(step.type) ? { receipt: result } : {}),
+      ...(['read', 'review', 'focus'].includes(step.type) ? { receipt: result } : {}),
     };
     save('step-' + event.sequence + '.json', JSON.stringify(event));
     events.push(event);

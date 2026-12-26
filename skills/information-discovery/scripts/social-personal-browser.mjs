@@ -2,7 +2,10 @@
 // from the locally reviewed --plan output can become search terms.
 async function discoverySession(browser, ui, home, plan) {
   const { menu: approved, fields } = plan;
+  const v2 = plan.version === 2;
   const subjects = {
+    llm: /大模型|大语言模型|LLM|自然语言处理|NLP\b|智能体|Agent/i,
+    agent: /智能体|Agent|工具调用|大模型|LLM/i,
     robotics: /robot|robo\b|机器人|SLAM|智能驾驶|自动驾驶|具身|VLA|导航|操作策略/i,
     embodied: /具身|机器人|robot|VLA|embodied|操作学习/i,
     vision: /视觉|三维|3D|CV\b|vision/i,
@@ -55,15 +58,16 @@ async function discoverySession(browser, ui, home, plan) {
     let u = new URL(await t.url());
     if (
       /(unhuman|passport|captcha|signin|\/login|verify)/i.test(u.pathname) ||
+      /^(?:passport|captcha|verify)\./i.test(u.hostname) ||
       (await t.playwright
         .getByText(
-          /^(登录后查看(?:搜索结果|全文|评论|笔记)|请完成验证|安全验证|操作频繁|访问异常|请验证|访问频繁)$/,
+          /^(登录后(?:查看|阅读)(?:搜索结果|全文|评论|笔记|回答|更多回答)|请完成验证|安全验证|操作频繁|访问异常|请验证|访问频繁|请求过于频繁)$/,
         )
         .filter(vis)
         .count())
     )
       throw Error('blocked');
-    if (u.origin + u.pathname !== base) throw Error('mismatch');
+    if (u.username || u.password || u.origin + u.pathname !== base) throw Error('mismatch');
   }
   async function inspect(t, url, n, out) {
     const q = t.playwright,
@@ -119,14 +123,21 @@ async function discoverySession(browser, ui, home, plan) {
     }
   }
 
-  const links = (q, x) =>
-    q.locator(x ? '.footer a.title' : 'a[href*="zhuanlan.zhihu.com/p/"]').filter(vis);
+  const answerPath = /^https:\/\/www\.zhihu\.com\/question\/([1-9]\d{0,19})\/answer\/([1-9]\d{0,19})$/;
+  const zhLinks = 'a[href*="zhuanlan.zhihu.com/p/"]' +
+    (v2 ? ', a[href*="/question/"][href*="/answer/"]' : '');
+  const links = (q, x) => q.locator(x ? '.footer a.title' : zhLinks).filter(vis);
+  const cardsOf = (list) =>
+    list.evaluateAll((es) =>
+      es.map((e) => [e.href.split(/[?#]/)[0], e.innerText.trim()]),
+    );
   async function search(r) {
     const { platform, keyword } = r,
       x = platform === 'xiaohongshu',
       base = x ? 'https://www.xiaohongshu.com/search_result' : 'https://www.zhihu.com/search',
       param = x ? 'keyword' : 'q';
     let t = tabs[platform];
+    let previous;
     if (!t) {
       tabs[platform] = t = await browser.tabs.new();
       await t.goto(base + (x ? '?keyword=' : '?type=content&q=') + encodeURIComponent(keyword));
@@ -136,7 +147,8 @@ async function discoverySession(browser, ui, home, plan) {
           .getByRole(x ? 'textbox' : 'combobox', { name: x ? '搜索小红书' : '搜索', exact: true })
           .filter(vis);
       await guard(t, base);
-      const old = await links(q, x).evaluateAll((es) => es[0]?.innerText.trim());
+      previous = await cardsOf(links(q, x));
+      const old = previous[0]?.[1];
       await field.fill(keyword, { timeoutMs: 3500 });
       await field.press('Enter', { timeoutMs: 3000 });
       if (old)
@@ -154,9 +166,9 @@ async function discoverySession(browser, ui, home, plan) {
       !(await t.title()).includes(keyword)
     )
       throw Error('mismatch');
-    let data = await list.evaluateAll((es) =>
-      es.map((e) => [e.href.split(/[?#]/)[0], e.innerText.trim()]),
-    );
+    const data = await cardsOf(list);
+    // Some single-page result lists update the title and URL before the cards.
+    if (previous?.length && JSON.stringify(previous) === JSON.stringify(data)) throw Error('mismatch');
     return [
       ...new Map(
         data.filter(
@@ -165,9 +177,9 @@ async function discoverySession(browser, ui, home, plan) {
             s.length <= 240 &&
             !/https?:|xsec.token|cookie|bearer |access.secret|@|\d{11,}|[\x00-\x1f]/i.test(s) &&
             (x
-              ? /^https:\/\/www\.xiaohongshu\.com\/search_result\/[a-f0-9]{24}$/
-              : /^https:\/\/zhuanlan\.zhihu\.com\/p\/[1-9]\d{0,19}$/
-            ).test(u),
+              ? /^https:\/\/www\.xiaohongshu\.com\/search_result\/[a-f0-9]{24}$/.test(u)
+              : /^https:\/\/zhuanlan\.zhihu\.com\/p\/[1-9]\d{0,19}$/.test(u) ||
+                (v2 && answerPath.test(u))),
         ),
       ),
     ]
@@ -175,8 +187,25 @@ async function discoverySession(browser, ui, home, plan) {
       .map(([url, title]) => ({
         url: url.replace('/search_result/', '/explore/'),
         title,
-        card: [url.split('/').pop(), title],
+        card: [answerPath.exec(url)?.slice(1).join('/') ?? url.split('/').pop(), title],
       }));
+  }
+  // Match the visible publication-time link, never an answer quoted inside the body.
+  // The canonical detail URL alone does not identify an arbitrary card on a multi-answer page.
+  async function answerRoot(q, url) {
+    const items = q.locator('.AnswerItem').filter(vis);
+    await wait(items.first(), 3600);
+    const ids = await items.evaluateAll((es) =>
+      es.map((e) =>
+        [...e.querySelectorAll('.ContentItem-time a[href*="/answer/"]')]
+          .filter((a) => a.getClientRects().length && a.closest('.AnswerItem') === e)
+          .map((a) => a.href.split(/[?#]/)[0]),
+      ),
+    );
+    const matched = ids.flatMap((a, i) => (a.length && a.every((u) => u === url) ? [i] : []));
+    if (matched.length === 1) return items.nth(matched[0]);
+    if (ids.length === 1 && !ids[0].length) return items.first();
+    throw Error('mismatch');
   }
   async function read(r, hit) {
     const x = r.platform === 'xiaohongshu',
@@ -194,36 +223,68 @@ async function discoverySession(browser, ui, home, plan) {
           throw Error('mismatch');
         await l.click({ timeoutMs: 3400 });
       } else await t.goto(url);
-      const heading = q.locator(x ? '#noteContainer #detail-title' : 'article h1.Post-Title');
+      const answer = v2 && answerPath.test(url);
+      const heading = q
+        .locator(x ? '#noteContainer #detail-title' : answer ? 'h1' : 'article h1.Post-Title')
+        .filter(vis)
+        .first();
       await wait(heading, 5000).catch(() => {});
       await guard(t, url);
-      if ((await heading.innerText({ timeoutMs: 1700 })).trim() !== title) throw Error('mismatch');
-      const content = q.locator(x ? '#noteContainer #detail-desc' : 'article .Post-RichTextContainer');
+      const norm = (s) => s.replace(/[\s\u200b]+/g, '');
+      if (norm(await heading.innerText({ timeoutMs: 1700 })) !== norm(title)) throw Error('mismatch');
+      let root = answer ? await answerRoot(q, url) : q;
+      if (answer) {
+        const more = root.getByRole('button', { name: /^[\s\u200b]*(?:阅读全文|展开全文|查看完整回答)/ }).filter(vis);
+        if ((await more.count()) === 1) {
+          await more.click({ timeoutMs: 2500 });
+          await more.waitFor({ state: 'hidden', timeoutMs: 3000 });
+          await guard(t, url);
+          root = await answerRoot(q, url);
+        }
+        if (await root.locator('.RichContent.is-collapsed,.RichContent-expandButton').filter(vis).count())
+          throw Error('unavailable');
+      }
+      const content = root
+        .locator(x ? '#noteContainer #detail-desc' : answer ? '.RichContent-inner' : 'article .Post-RichTextContainer')
+        .filter(vis);
       await wait(content, 2200).catch(() => {});
+      if (answer && (await content.count()) !== 1) throw Error('mismatch');
       const body = await content.evaluateAll((es) => (es[0]?.innerText || '').trim().slice(0, 60000)),
-        figures = await q
+        figures = await root
           .locator(
             x
               ? '#noteContainer .media-container .swiper-slide:not(.swiper-slide-duplicate)'
-              : 'article .Post-RichTextContainer figure',
+              : answer ? '.RichContent-inner figure' : 'article .Post-RichTextContainer figure',
           )
           .count(),
         photos = [];
+      if (answer && (!body || /^(?:该回答已被|回答已删除|暂无回答)|(?:阅读全文|展开全文|查看完整回答)$/.test(body)))
+        throw Error('unavailable');
       if (x && figures && (body.length < 180 || /如图|见图|看图|图中|如P\d/i.test(body)))
         await inspect(t, url, figures, photos).catch((e) => {
           if (['blocked', 'mismatch'].includes(e.message)) throw e;
         });
       await guard(t, url);
       let reported = null;
-      const pane = q.locator(x ? '#noteContainer .comments-el' : '.CommentListModal'),
-        nodes = pane.locator(x ? '.comment-item' : '.CommentContent').filter(vis),
-        button = q.getByRole('button', { name: /^[\u200b\s]*\d+\s*条评论\s*$/ });
+      const pane = q.locator(x ? '#noteContainer .comments-el' : '.CommentListModal').filter(vis),
+        button = root.getByRole('button', { name: /^[\u200b\s]*\d+\s*条评论\s*$/ }).filter(vis);
+      let nodes = pane.locator(x ? '.comment-item' : '.CommentContent').filter(vis);
+      let acceptModal = !answer;
       if (!x && (await button.count()) === 1) {
         reported = +(await button.innerText({ timeoutMs: 1800 })).match(/\d+/)[0];
-        if (!(await pane.isVisible())) await button.click({ timeoutMs: 2200 }).catch(() => {});
+        if (reported && !(await pane.count())) {
+          acceptModal = await button.click({ timeoutMs: 2200 }).then(() => true, () => false);
+        }
+      }
+      if (answer) {
+        const inline = root.locator('.CommentContent').filter(vis);
+        nodes = acceptModal ? inline.or(nodes) : inline;
       }
       if (x || reported) await wait(nodes.first(), 1800).catch(() => {});
-      if ((await pane.count()) === 1) {
+      const panes = await pane.count();
+      if (answer && acceptModal && panes > 1) throw Error('mismatch');
+      if (acceptModal && panes === 1) {
+        if (answer) nodes = pane.locator('.CommentContent').filter(vis);
         const n = await pane.evaluate((e) => e.innerText.match(/^\s*(?:共\s*)?(\d+)\s*条评论/m)?.[1]);
         if (n) reported = +n;
       }
@@ -233,6 +294,14 @@ async function discoverySession(browser, ui, home, plan) {
         x,
       );
       await guard(t, url);
+      if (answer) {
+        const current = await answerRoot(q, url);
+        const check = await current
+          .locator('.RichContent-inner')
+          .filter(vis)
+          .evaluateAll((es) => es.length === 1 && es[0].innerText.trim().slice(0, 60000));
+        if (check !== body) throw Error('mismatch');
+      }
       const texts = lines.filter(Boolean),
         at = new Date().toISOString(),
         receipt = {
@@ -249,6 +318,10 @@ async function discoverySession(browser, ui, home, plan) {
           ra: /访问学生|实习生|招收RA|暑研|VSRP/i.test(body),
         };
       return { body, texts, photos, title, url, at, receipt };
+    } catch (e) {
+      // A verification wall may replace the page while a scoped locator is waiting.
+      if (e.message !== 'blocked') await guard(t, url);
+      throw e;
     } finally {
       if (!x) await t.close();
       else {
@@ -260,20 +333,42 @@ async function discoverySession(browser, ui, home, plan) {
       }
     }
   }
+  const inScope = (r) => {
+    const a = approved[r?.route];
+    return (
+      Number.isInteger(r?.route) &&
+      a &&
+      a.region === r.region &&
+      a.purpose === r.purpose &&
+      a.platform === r.platform &&
+      a.keyword === r.keyword &&
+      !used.has(r.route) &&
+      used.size < 9
+    );
+  };
+  const available = () => {
+    if (!v2 || step.step !== 'focus') return [];
+    return step.request.available
+      .filter((r) => inScope(r) && !blocked.has(r.platform))
+      .map(({ route }) => ({ route, ...approved[route] }));
+  };
+  const focus = async (route) => {
+    if (v2 && step.step === 'focus' && step.request.canFinish && route === null) {
+      await send({route: null});
+      if (!['review', 'done'].includes(step.step)) throw Error('scope');
+      await Promise.allSettled(Object.values(tabs).map((t) => t.close()));
+      return step.step;
+    }
+    if (available().filter((r) => r.route === route).length !== 1) throw Error('scope');
+    await send({ route });
+    if (step.step !== 'search' || step.request.route !== route || !inScope(step.request))
+      throw Error('scope');
+    return step.step;
+  };
   const advance = async (max = 9) => {
     for (let k = 0; k < max && step.step === 'search'; k++) {
-      const r = step.request,
-        a = approved[r.route];
-      if (
-        !a ||
-        a.region !== r.region ||
-        a.purpose !== r.purpose ||
-        a.platform !== r.platform ||
-        a.keyword !== r.keyword ||
-        used.has(r.route) ||
-        used.size >= 9
-      )
-        throw Error('scope');
+      const r = step.request;
+      if (!inScope(r)) throw Error('scope');
       used.add(r.route);
       let list = [],
         status = 'empty';
@@ -310,7 +405,8 @@ async function discoverySession(browser, ui, home, plan) {
         await send(receipts);
       }
     }
-    if (step.step !== 'search') await Promise.allSettled(Object.values(tabs).map((t) => t.close()));
+    if (step.step === 'review' || step.step === 'done')
+      await Promise.allSettled(Object.values(tabs).map((t) => t.close()));
     return [step.step, log, packets.map((a, i) => [i, a.title, a.skip ? 'skip' : a.body.length])];
   };
   const submit = async (answers) => {
@@ -334,6 +430,11 @@ async function discoverySession(browser, ui, home, plan) {
   };
   return {
     advance,
+    focus,
+    get canFinish() { return step.step === 'focus' && step.request.canFinish === true; },
+    get available() {
+      return available();
+    },
     submit,
     packets,
     log,

@@ -1,9 +1,12 @@
 import { similarTitles, validateReview } from './social-quality.mjs';
 import { rankPersonal } from './social-personal-rank.mjs';
+import { enrichProfile, focusMenu, focusOptions } from './social-personal-focus.mjs';
 
 // The only values that can leave the browser as search queries are built
 // from this vocabulary. No personal strings, dates or page text are interpolated.
 const areas = {
+  llm: ['CS', '大模型', 'LLM', /大模型|大语言模型|LLM|自然语言处理|NLP\b|智能体|Agent/i],
+  agent: ['CS', '智能体', 'Agent', /智能体|Agent|工具调用|大模型|LLM/i],
   robotics: [
     'CS',
     '机器人',
@@ -46,7 +49,7 @@ export function profileOf(args) {
     fields = f?.split(','),
     regions = r?.split(',');
   check(
-    args.length === 5 &&
+    (args.length === 5 || args.length === 6) &&
       ['master', 'bachelor', 'other'].includes(stage) &&
       choices(fields, areas, 3) &&
       choices(regions, places, 4) &&
@@ -54,7 +57,9 @@ export function profileOf(args) {
       ['ra', 'phd'].includes(mode),
     'profile',
   );
-  return { stage, fields, regions, year: y === 'unknown' ? null : +y, ra: mode === 'ra' };
+  const base = { stage, fields, regions, year: y === 'unknown' ? null : +y, ra: mode === 'ra' };
+  if (args.length === 5 && fields.some((v) => ['llm', 'agent'].includes(v))) throw Error('profile');
+  return args.length === 6 ? enrichProfile(base, args[5]) : base;
 }
 const study = /Ph\.?D|博士|申博|美博|德博|读博/iu;
 const ra = /暑研|实习|访问学生|访问研究|科研助理|科研助手|VSRP|MGRIP|UGRIP|(?:^|[^a-z])RA(?![a-z])/i;
@@ -69,7 +74,8 @@ const unsafe = /https?:|xsec.token|cookie|bearer |access.secret|@|\d{11,}|[\x00-
 const clean = (s, n) =>
   typeof s === 'string' && s.trim() === s && s.length > 0 && s.length <= n && !unsafe.test(s);
 const validYear = (y) => y === null || (Number.isInteger(y) && y >= 1990 && y <= 2099);
-export function routesFor(p) {
+export function routesFor(p, menuRevision = 2) {
+  if (p.version === 2) return focusMenu(p, areas, places, menuRevision);
   const [broad] = areas[p.fields[0]],
     alt = areas[p.fields[1] ?? p.fields[0]][1];
   const routes = [];
@@ -105,6 +111,7 @@ export function routesFor(p) {
 // Select the next distinct search using observed article coverage. Unseen
 // regions come first, then specialist searches and one research pathway.
 export function nextRoute(p, events, menu = routesFor(p)) {
+  if (p.version === 2) return focusOptions(p, events, menu)[0]?.route ?? null;
   const done = events.filter((e) => e.type === 'search').map((e) => e.route);
   const seen = events.filter((e) => e.type === 'read' && !e.read.skip);
   const blocked = new Set(
@@ -141,27 +148,33 @@ export function selectCards(p, route, cards, previous) {
   for (const [index, card] of cards.entries()) {
     check(Array.isArray(card) && card.length === 2);
     const [id, title] = card;
+    const v2 = p.version === 2;
+    const answer = v2 && !x && typeof id === 'string' && /^[1-9]\d{0,19}\/[1-9]\d{0,19}$/.test(id);
     check(
-      typeof id === 'string' && (x ? /^[a-f0-9]{24}$/ : /^[1-9]\d{0,19}$/).test(id) && clean(title, 240),
+      typeof id === 'string' && (answer || (x ? /^[a-f0-9]{24}$/ : /^[1-9]\d{0,19}$/).test(id)) && clean(title, 240),
       'card',
     );
-    const url = (x ? 'https://www.xiaohongshu.com/explore/' : 'https://zhuanlan.zhihu.com/p/') + id;
+    const url = answer ? 'https://www.zhihu.com/question/' + id.replace('/', '/answer/') :
+      (x ? 'https://www.xiaohongshu.com/explore/' : 'https://zhuanlan.zhihu.com/p/') + id;
     if (seen.has(url)) continue;
     seen.add(url);
-    if (
+    if (v2 && /加微|保录|代写|签证|安调|学签|求定位|求捞|找搭子|求骂/.test(title) && !answer) continue;
+    if (!answer && !(v2 && /论文|科研|套磁|进组|实习/.test(title)) &&
       /求助|求定位|真诚求|求经验|求骂|求问|请问|求推荐|求分享|求捞|加微|中介|保录|签证|安调|学签|求选校|移民|一对一|帮选|找搭子|求个|求建议|怎么样[？?]|有没有|[？?]\s*$/.test(
         title,
       )
     )
       continue;
     const matches = p.fields.some((k) => areas[k][3].test(title)),
-      local = places[route.region][2].test(title);
+      local = route.region === 'LOCAL' ? title.includes(route.keyword.split(' ')[0]) :
+        route.region === 'GENERAL' ? false : places[route.region][2].test(title);
     const lab = ra.test(title) && p.ra,
       phd = study.test(title),
       caseStudy = reflection.test(title);
-    if (!phd && !lab && !(local && caseStudy)) continue;
+    const research = v2 && /进组|科研|研究助理|实习|招募|招生|课题组|发文|文章发表|无发表|论文|推荐信|套磁|暑研/i.test(title);
+    if (!phd && !lab && !(local && caseStudy) && !research && !(answer && local)) continue;
     if (
-      !local &&
+      !local && route.region !== 'LOCAL' &&
       Object.entries(places).some(([k, [, , re]]) => !p.regions.includes(k) && re.test(title))
     )
       continue;
@@ -173,7 +186,12 @@ export function selectCards(p, route, cards, previous) {
       4 * byStage[p.stage].test(title) +
       3 * /CS\b|ECE\b|EE\b|计算机|人工智能/i.test(title) * (areas[p.fields[0]][0] === 'CS') +
       4 * /复盘|总结|经验分享|回忆录|经验谈|全聚德|面经/.test(title) +
-      Number(lab) * (route.purpose === 'ra' ? 12 : 2) -
+      Number(lab) * (route.purpose === 'ra' ? 12 : 2) +
+      (v2 ? (research ? 7 : 0) + (answer ? 3 : 0) +
+        (route.purpose === 'campus' && local && (lab || research) ? 12 : 0) +
+        (p.goals.includes('firstpaper') && /第一篇|论文|无发表|零科研|无科研|发文|一作/.test(title) ? 7 : 0) +
+        (p.goals.includes('taught') && /授课|港硕|一年硕/.test(title) ? 6 : 0) -
+        (/求助|求推荐|求个|求捞|找搭子/.test(title) && !answer ? 12 : 0) : 0) -
       6 * /万能|中介|汇总|申请条件|薪资|津贴|保姆|指南|福利|何必|太简单|没难度|申请要求/.test(title) -
       4 * (!matches && /计算生物|Comp Bio|医学|化学|生物|物理|药学|CBB|DBBS/i.test(title)) -
       3 * (p.stage === 'master' && /直博|本科生/.test(title));
@@ -183,7 +201,7 @@ export function selectCards(p, route, cards, previous) {
   // Read distinct titles first, then compare the evidence if capacity permits.
   const chosen = [],
     deferred = [],
-    budget = route.purpose === 'base' ? 4 : 3;
+    budget = p.version === 2 ? 3 : route.purpose === 'base' ? 4 : 3;
   for (const item of pool.sort((a, b) => b.score - a.score || a.index - b.index)) {
     if ([...previous, ...chosen].some((a) => !a.failed && similarTitles(a.title, item.title)))
       deferred.push(item);
@@ -239,11 +257,22 @@ export function verifiedRows(p, items, answers) {
       'stale',
     );
     const v = a[2];
-    check(Array.isArray(v) && v.length === 12, 'verdict');
-    const [kind, region, field, stage, depth, use, year, page, quote, reason, caution, reply] = v;
+    const advanced = p.version === 2;
+    check(Array.isArray(v) && v.length === (advanced ? 14 : 12), 'verdict');
+    const [kind, region, field, stage, depth, use, year, page, quote, reason, caution, reply, availability, action] = v;
+    if (advanced) {
+      check(['recruiting', 'unknown', 'historical', 'closed', 'na'].includes(availability) &&
+        [1, 2, 3].includes(action) && (p.ra || use !== 'ra') &&
+        (availability !== 'recruiting' || kind === 'lab') &&
+        (kind !== 'lab' || availability !== 'na') && clean(quote, 80) && clean(reason, 200) &&
+        (reply === null || (Array.isArray(reply) && clean(reply[2], 60) && clean(reply[3], 150))), 'fit');
+    }
     check(
       ['firsthand', 'guide', 'lab'].includes(kind) &&
-        p.regions.includes(region) &&
+        (p.regions.includes(region) ||
+          (advanced && region === 'LOCAL' && items[i].campus === true &&
+            p.campus && p.ra && ['ra','research'].includes(use)) ||
+          (advanced && region === 'GENERAL' && p.goals.includes('general') && kind !== 'lab' && use !== 'ra')) &&
         Number.isInteger(field) &&
         field >= 1 &&
         field <= 3 &&
@@ -293,11 +322,14 @@ export function verifiedRows(p, items, answers) {
         comment: reply?.[2] ?? null,
         reply,
         read,
+        ...(advanced ? { availability, action } : {}),
       },
     ];
   });
 }
-export async function runPersonal(args, exchange, started = new Date().toISOString()) {
+export async function runPersonal(args, exchange, started = new Date().toISOString(), rankRevision = 2, menuRevision = 2) {
+  check(rankRevision === 1 || rankRevision === 2, 'rank_revision');
+  check(menuRevision === 1 || menuRevision === 2, 'menu_revision');
   check(
     typeof started === 'string' &&
       new Date(started).toISOString() === started &&
@@ -305,12 +337,27 @@ export async function runPersonal(args, exchange, started = new Date().toISOStri
     'time',
   );
   const profile = profileOf(args),
-    menu = routesFor(profile),
+    menu = routesFor(profile, menuRevision),
     events = [],
     items = [],
     previous = [];
   let route;
   while (previous.length < 28 && (route = nextRoute(profile, events, menu)) !== null) {
+    if (profile.version === 2 && menu[route].purpose !== 'base') {
+      const available = focusOptions(profile, events, menu);
+      const tried = new Set(events.filter(e => e.type === 'search').map(e => menu[e.route].purpose));
+      const canFinish = items.some(({read}) => !read.skip) &&
+        (!profile.campus || tried.has('campus')) && (!profile.ra || tried.has('ra')) &&
+        (!profile.goals.includes('firstpaper') || tried.has('firstpaper'));
+      const selected = await exchange('focus', { available, canFinish }, (v) => {
+        if (canFinish && v?.route === null) return { route: null };
+        check(available.some((r) => v?.route === r.route), 'focus');
+        return { route: v.route };
+      });
+      route = selected.route;
+      events.push({ type: 'focus', route });
+      if (route === null) break;
+    }
     const task = menu[route];
     const search = await exchange('search', { route, ...task }, (v) => {
       const { cards, status } = v;
@@ -332,7 +379,7 @@ export async function runPersonal(args, exchange, started = new Date().toISOStri
       const pick = search.picks[i];
       previous.push({ ...pick, failed: !!read.skip });
       events.push({ type: 'read', route, read });
-      items.push({ platform: task.platform, pick, read });
+      items.push({ platform: task.platform, pick, read, campus: task.purpose === 'campus' });
     });
   }
   const requests = items.map(({ pick, read }) =>
@@ -345,15 +392,21 @@ export async function runPersonal(args, exchange, started = new Date().toISOStri
       })
     : requests;
   const rows = verifiedRows(profile, items, reviews),
-    recommendations = rankPersonal(profile, rows);
-  return { version: 1, started, args, menu, events, reviews, recommendations };
+    recommendations = rankPersonal(profile, rows, 10, rankRevision);
+  // Preserve the exact shape and ordering of existing reports during --check.
+  return { version: profile.version ?? 1,
+    ...(profile.version === 2 && rankRevision > 1 ? {rankRevision} : {}),
+    ...(profile.version === 2 && menuRevision > 1 ? {menuRevision} : {}),
+    started, args, menu, events, reviews, recommendations };
 }
 export async function replay(run) {
   const queue = run.events.filter((e) => e.type === 'search').slice();
+  const decisions = run.events.filter((e) => e.type === 'focus').slice();
   let batch = [];
   const restored = await runPersonal(
     run.args,
     async (type, request, validate) => {
+      if (type === 'focus') return validate(decisions.shift());
       if (type === 'search') {
         const entry = queue.shift();
         check(entry?.route === request.route, 'route');
@@ -365,6 +418,8 @@ export async function replay(run) {
       return validate(type === 'read' ? batch : run.reviews);
     },
     run.started,
+    run.rankRevision ?? 1,
+    run.menuRevision ?? 1,
   );
   check(JSON.stringify(restored) === JSON.stringify(run), 'replay');
   return restored;
