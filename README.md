@@ -39,6 +39,14 @@ $information-discovery 我是硕士，想申请英国或新加坡的机器人博
 node "skills/information-discovery/scripts/research-sources.mjs" --plan public master robotics,vision "UK,SG" unknown phd v3
 ```
 
+### 同校、同项目和科研经历匹配
+
+```text
+$information-discovery 我是新加坡国立大学数据科学理学硕士，做过研究但还没发表论文。帮我找申请英国机器学习博士的同校或经历相近的案例，区分直接相关的经验和可以借鉴的方法。
+```
+
+Skill 先核读申请经历，再逐项对照硕士院校、具体项目、学制、本科背景、研究方向与申请前成果。只有本科同校、曾访问目标学校或官网提到同一项目，都不能算硕士同项目案例。找不到时会标明缺口，单列可参考的课题组和校友路径。详见[同背景匹配流程及支持范围](skills/information-discovery/references/research-peers.md)。
+
 ### 个性化申博与科研实习
 
 ```text

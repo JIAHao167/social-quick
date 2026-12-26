@@ -12,17 +12,17 @@ const line = (s,n=180) => typeof s==='string' && s.trim()===s && s.length>=3 && 
 const stamp = s => typeof s==='string' && Number.isFinite(Date.parse(s)) && new Date(s).toISOString()===s;
 const forumThread = /^\/bbs\/thread-(\d+)-\d+-\d+\.html$/;
 
-export function publicURL(value) {
+export function publicURL(value, {allowLabRoot=false}={}) {
   requireThat(typeof value==='string' && value.length<=450 &&
     !/[?#\\\s]|%0[ad]|(?:secret|token|password|sessionid)[=:]/i.test(value), 'public_url');
   const u = validateSourceUrl(value);
-  requireThat(u.protocol==='https:' && u.href===value && u.pathname!=='/' &&
+  requireThat(u.protocol==='https:' && u.href===value && (allowLabRoot || u.pathname!=='/') &&
     !/(^|\.)(?:zhihu\.com|xiaohongshu\.com|xhslink\.com|zhimg\.com)\.?$/i.test(u.hostname) &&
     !u.hostname.endsWith('.') && !/^\/(?:search|login|signin|redirect)(?:\/|$)/i.test(u.pathname), 'public_url');
   return u;
 }
 
-function canonical(url) {
+export function canonical(url) {
   const u = new URL(url);
   const domain = u.hostname.replace(/^www\./,'');
   const thread = domain==='1point3acres.com' && u.pathname.match(forumThread);
@@ -49,7 +49,7 @@ export function socialSnapshot(batch, view) {
   });
 }
 
-function readPublic(m, attempts, p, asOf) {
+export function readPublic(m, attempts, p, asOf) {
   requireThat(m && typeof m==='object' && !Array.isArray(m),'article');
   const {topics=[],...record}=m;
   requireThat(validFocus(topics) && exact(record,'route url title region kind stage field depth action fit year readAt coverage passage quote reason caution caseId use'),'record_shape');
