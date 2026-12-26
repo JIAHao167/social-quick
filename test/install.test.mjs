@@ -12,7 +12,7 @@ for (const review of [false, true])
   test(`clean install and offline replay, review=${review}`, { timeout: 18000 }, async (t) => {
     const dir = mkdtempSync(join(tmpdir(), 'social-quick-test-'));
     const install = join(dir, 'installed skill');
-    cpSync(new URL('../skills/social-quick/', import.meta.url), install, { recursive: true });
+    cpSync(new URL('../skills/information-discovery/', import.meta.url), install, { recursive: true });
     const script = (s) => join(install, 'scripts', s);
     const child = spawn(
       process.execPath,

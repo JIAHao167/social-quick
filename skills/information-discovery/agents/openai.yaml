@@ -1,0 +1,4 @@
+interface:
+  display_name: "Information Discovery · 信息发现"
+  short_description: "精选双站文章、作者和机会，跟踪论文、开源项目与版本更新，定期推送简报"
+  default_prompt: "请用 $information-discovery 检索我指定的主题，给出带来源链接的推荐和阅读范围。"

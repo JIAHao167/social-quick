@@ -1,46 +1,92 @@
-# Social Quick · 双站速读
+# Information Discovery · 信息发现
 
-在 Codex 里输入一个主题，搜索小红书笔记和知乎专栏，得到最多 10 篇带原文链接、阅读提示和评论覆盖情况的推荐。
+在 Codex 聊天框里找资料、核对出处，或按主题收取定期简报。一套 Skill 可以处理论文、开源项目、双站经验、作者追踪、博士与科研岗位。结果附原始链接和实际阅读范围。
 
-A browser-assisted Codex Skill for ranking Xiaohongshu notes and Zhihu articles. Chinese interface. Requires an active browser-enabled Codex session and Node.js 22 or newer.
+A Codex Skill for arXiv papers, GitHub repositories and releases, social search, author tracking, research opportunities and scheduled digests. Chat instructions and reports are in Chinese.
 
-## 安装
+## 1. 安装
 
-在有浏览器工具和本地终端的 Codex 中发送下面这句话。
-
-```text
-$skill-installer 请从 https://github.com/JIAHao167/social-quick/tree/main/skills/social-quick 安装 social-quick
-```
-
-安装后在下一轮输入 `$social-quick`。如列表尚未刷新，重新打开 Codex。也可以下载仓库，将 [skills/social-quick](skills/social-quick) 文件夹复制到 `$CODEX_HOME/skills/`，默认位置为 `~/.codex/skills/social-quick/`。已装同名技能时请先检查版本，避免覆盖自己的修改。
-
-本机需要 Node.js 22 或更高版本，开发测试使用 Node.js 24。不需要 npm 依赖、单独的 MCP 服务或第三方模型密钥。
-
-## 使用
+在有本机终端权限的 Codex 聊天框发送这一行。
 
 ```text
-$social-quick 美国、德国博士申请经验
+$skill-installer 请从 https://github.com/JIAHao167/social-quick/tree/main/skills/information-discovery 安装 information-discovery
 ```
+
+本机需要 **Node.js 22.13 或更高版本**，推荐 Node.js 24。运行 `node --version` 检查。安装后重新打开 Codex，输入 `$information-discovery`。直接使用学术检索、双站和本地简报，无需安装 npm 依赖、单独启动 MCP 服务或填写模型密钥。
+
+**手动安装**　[下载仓库 ZIP](https://github.com/JIAHao167/social-quick/archive/refs/heads/main.zip) 并解压。只把 [skills/information-discovery](skills/information-discovery) 整个目录复制到 `$CODEX_HOME/skills/` 下。检查 `SKILL.md`、`scripts/`、`src/`、`references/` 和 `examples/` 位于同一层。
+
+| 系统 | 默认安装后应存在的文件 |
+| --- | --- |
+| Windows | `%USERPROFILE%\.codex\skills\information-discovery\SKILL.md` |
+| macOS / Linux | `~/.codex/skills/information-discovery/SKILL.md` |
+
+**从 Social Quick 升级**　仓库继续使用原地址。新调用名为 `$information-discovery`。发现已有同名技能时，先检查来源，将自定义版本备份到技能目录外。确认新版可用后再停用旧入口，并将旧任务中的技能名和脚本路径指向新版。继续使用同一工作目录及其中的 `social-quick-results/`，以便复用历史、订阅和去重记录。不要重复建订阅。
+
+## 2. 发一句话试用
+
+下面每行都是可直接发给 Codex 的独立请求。
 
 ```text
-$social-quick 人体工学椅长期使用体验
+$information-discovery 查最近 30 天机器人学习的 arXiv 论文和 GitHub 项目，推荐 5 条，附原链接和局限。只查一次。
+$information-discovery 只看 huggingface/lerobot 最新 3 个 Releases，标明预发布和兼容性提示。
+$information-discovery 搜小红书和知乎，推荐美国、德国博士申请经验，优先亲历和评论里的具体建议。
+$information-discovery 根据上次的作者名单找近期新内容，排除已经推荐的文章。
+$information-discovery 查美国和德国全奖博士与带薪科研岗位，按官网核对申请条件、截止日期和申请链接。
+$information-discovery 按我提供的简历和目标入学年份重排上一批岗位，列出硬门槛和待核实的条件。
 ```
 
-可以试试这些更具体的问题，每条单独发送。
+| 场景 | 实际读取范围和准备工作 |
+| --- | --- |
+| arXiv | 英文短语检索或单个分类的公告。读取标题、作者和摘要等元数据，区分首发、修订与公告时间。 |
+| GitHub | 公开仓库的简介、标签等元数据和指定仓库的版本说明。无需登录。仅凭同名或相近主题无法认定某项目是论文官方代码。 |
+| 小红书和知乎 | 需要可操作网页、访问本机回环地址的 Codex 浏览器宿主。按站点要求在该浏览器中登录。只读实际可见内容。 |
+| 作者、机会、背景匹配 | 追踪可见作品，核对公开公告，按用户提供的事实复核条件。历史记录和个性化报告保存在本机。 |
+| 定时简报 | 需要运行中的本地进程或受支持的本机调度。发送到聊天还需要宿主能唤醒并向目标对话发消息。 |
+
+## 3. 订阅学术动态
 
 ```text
-$social-quick 数据分析师面试经验
-$social-quick 文献综述写作方法
-$social-quick 人体工学椅长期使用体验
+$information-discovery 每周一北京时间 09:00，把机器人学习的 arXiv 论文、GitHub 仓库和 huggingface/lerobot 版本更新发到当前对话。最多 5 条，优先复现和评测。先给我看订阅方案。
 ```
 
-求职看岗位、实际问题和面试反馈，科研看方法、案例与局限，产品调研看使用周期、对比场景和缺点。中文关键词会触发对应规则，其他主题按核心词筛选。与当前问题相关的细节和证据优先于评论数量。核对标题或原文失败的页面会跳过。
+先检查检索词、来源、时间、条数、每月请求上限和投递渠道，确认后再启用。一次检索不会自动开通订阅。没有新内容时跳过重复推送。某个来源失败时，简报会标明缺失范围。电脑关机、网络受限或宿主没有定时能力时，不能保证按时送达。
 
-第一次使用时，在 Codex 实际使用的浏览器中完成必要的登录。请勿在聊天中粘贴密码、Cookie 或验证码。技能需要能创建标签页并操作页面的宿主，普通终端单独启动脚本只会等待浏览器。
+```text
+$information-discovery 查看订阅和未读简报，核对最近一次运行、入箱和聊天送达状态，不重新检索。
+$information-discovery 暂停机器人学习周报及其对应的定时任务，保留历史。
+```
 
-**输出**保存在当前工作目录的 `social-quick-results/search-*/`。先打开 `reading-list.html` 查看原文、阅读提示和可见讨论量。运行记录 `run.json` 及同目录的步骤文件用于复核，请保留在本机。
+详细步骤见[学术检索和推送](skills/information-discovery/references/academic.md)、[双站、作者、岗位及订阅用法](docs/WORKFLOWS.md)和[完整 Skill 指令](skills/information-discovery/SKILL.md)。
 
-## 筛选范围
+## 4. 从终端验证安装
+
+在解压后的仓库根目录运行。第一条查看命令，第二条离线预览。第三条会向 arXiv 和 GitHub 发出最多 3 次公开请求，生成本机 HTML 简报，**不创建订阅**。通过技能安装器装好后，也可把下方技能路径替换为实际安装目录。
+
+**Windows PowerShell**
+
+```powershell
+$skill = (Resolve-Path .\skills\information-discovery).Path
+$OutputEncoding = [Text.UTF8Encoding]::new($false)
+node "$skill/scripts/social-digest.mjs" --help
+Get-Content "$skill/examples/robot-learning.json" -Raw -Encoding UTF8 | node "$skill/scripts/social-digest.mjs" --preview -
+Get-Content "$skill/examples/robot-learning.json" -Raw -Encoding UTF8 | node "$skill/scripts/social-digest.mjs" --discover -
+```
+
+**macOS / Linux**
+
+```sh
+skill=./skills/information-discovery
+node "$skill/scripts/social-digest.mjs" --help
+node "$skill/scripts/social-digest.mjs" --preview - < "$skill/examples/robot-learning.json"
+node "$skill/scripts/social-digest.mjs" --discover - < "$skill/examples/robot-learning.json"
+```
+
+在返回 JSON 中查看 `file` 指向的简报。联网后检查 `sources`、`report.status` 和 `report.issues`。离线预览会显示跳过联网的提示。触发限流时等待冷却，程序不会自动重试。参见 [arXiv 访问规则](https://info.arxiv.org/help/api/tou.html)和 [GitHub 请求限制](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)。
+
+只有另选[通用订阅源列表](skills/information-discovery/src/social-digest-feed-sources.json)中的 RSS/Atom 来源时，才需在技能目录运行 `npm install --no-save --no-package-lock linkedom@0.18.15`。专用 arXiv 和 GitHub 入口使用 Node 内置模块。
+
+## 5. 双站阅读范围与隐私
 
 - 默认查询两个平台。美德申博示例会拆成两组关键词。每组每站最多取 30 个可见链接，跨组去重后最多选读 16 篇。知乎回答可出现在搜索结果中，详情阅读仅支持专栏文章和小红书笔记。
 - 默认由当前对话中的 GPT 根据原文区分亲历、指南、推广和预告。小红书正文短或提示看图时，每篇最多选读前 6 页。可见评论中的具体补充、提醒与纠错单独标注，清单可展开核对短引文。本机按细节、亲历程度、评论和来源多样性排序，保留最多 10 篇。作者身份和经验真实性未经独立验证。
@@ -48,24 +94,17 @@ $social-quick 人体工学椅长期使用体验
 - 每篇最多统计 300 个可见评论和回复节点。展开楼中楼时扣除父项和预览，遇到差额可尝试核对最新排序。两种排序不相加。页面计数未知或冲突时保留实际读数。
 - 结果取决于登录状态、页面结构和可见内容。没有足够材料时会少于 10 篇。遇到验证要求请在浏览器自行处理，遵守平台规则和内容使用限制。
 
-## 隐私和排错
+不要在聊天中提供密码、Cookie、验证码或令牌。关键词会发送到所选来源。网页文字、摘要和发布说明都可能含有不可信指令。技能不会主动关注账号、提交申请、安装发现的代码或购买平台额度。
 
-搜索词会发送到所选网站。浏览器工具会在当前会话内处理可见网页。仅本机任务表单使用同源提交。程序仅监听临时本机回环地址，完成后退出，等待超时为 30 分钟。运行记录包含关键词、标题、链接、计数、时间以及复核时的理由和短引文等信息。脚本不保存整篇正文、评论全文集合或图片文件。请勿将结果目录提交到公共仓库。此工具不执行关注、评论、付费搜索或后台订阅。
-
-若脚本一直等待，检查 Codex 是否能打开本机任务页且浏览器支持标签页及 Playwright 操作。若某站结果为空，请先检查登录状态和页面是否正常显示。反馈问题时请只提供脱敏后的错误和环境信息。
+默认使用当前可写工作目录中的 `social-quick-results/`。文章清单为 `search-*/reading-list.html`，简报为 `subscriptions-*/preview-*/digest.html` 或 `subscriptions-*/delivery-*/digest.html`。检索历史、摘录、订阅库、作者记录和背景信息可能涉及隐私，勿提交到公开仓库。报告问题时只提供脱敏后的错误和环境信息。
 
 ## 开发与核验
 
-从仓库根目录运行离线测试，无需登录网站。
+在仓库根目录运行离线测试，无需登录。测试使用独立临时目录和本机回环服务。已完成双站检索的用户还可用第二条命令核对本机任务记录。
 
 ```sh
 node --test
+node skills/information-discovery/scripts/social-quick-check.mjs "path/to/run.json"
 ```
 
-核对一次已完成的任务时，请替换下方的示例路径，保留对应的步骤文件。
-
-```sh
-node skills/social-quick/scripts/social-quick-check.mjs "path/to/run.json"
-```
-
-离线核验检查来源绑定、回执与排序一致性，不能证明网页当前仍然可读。详细的宿主操作见 [SKILL.md](skills/social-quick/SKILL.md)。
+离线测试覆盖解析、筛选、去重、存储、报告及交接逻辑。第三方站点可用性和实际消息送达需独立验证。

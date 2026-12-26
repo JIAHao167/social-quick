@@ -7,8 +7,8 @@ import {
   quickRun,
   quickHTML,
   recommend,
-} from '../skills/social-quick/src/social-quick.mjs';
-import { dispatchQuick } from '../skills/social-quick/scripts/social-quick-browser.mjs';
+} from '../skills/information-discovery/src/social-quick.mjs';
+import { dispatchQuick } from '../skills/information-discovery/scripts/social-quick-browser.mjs';
 
 const key = '美国、德国博士申请经验',
   plan = topics(key);

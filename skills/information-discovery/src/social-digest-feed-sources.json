@@ -1,0 +1,93 @@
+{
+  "policy": "public_free_only",
+  "sources": [
+    {
+      "id": "mit-student-news",
+      "name": "MIT News — Students",
+      "url": "https://news.mit.edu/rss/topic/students",
+      "kind": "feed",
+      "enabled": true,
+      "costCny": 0,
+      "credentials": "none",
+      "minIntervalMs": 60000,
+      "accessReview": {
+        "status": "allowed",
+        "reviewedOn": "2026-12-01",
+        "robots": "path_not_disallowed",
+        "scope": "Publisher-provided feed, bounded personal research; original links and attribution; no image download or public full-text redistribution.",
+        "evidence": [
+          "https://news.mit.edu/rss",
+          "https://news.mit.edu/robots.txt",
+          "https://news.mit.edu/terms-of-use"
+        ]
+      },
+      "classification": "official_source",
+      "classificationEvidence": "https://news.mit.edu/rss/topic/students"
+    },
+    {
+      "id": "arxiv-cs-atom",
+      "name": "arXiv Computer Science Atom",
+      "url": "https://rss.arxiv.org/atom/cs",
+      "kind": "feed",
+      "enabled": true,
+      "costCny": 0,
+      "credentials": "none",
+      "minIntervalMs": 60000,
+      "accessReview": {
+        "status": "allowed",
+        "reviewedOn": "2026-12-01",
+        "robots": "unavailable_tool",
+        "scope": "Explicit publisher RSS/Atom API terms permit metadata use; single connection and at least 3 seconds between all arXiv calls; no full-text redistribution.",
+        "evidence": [
+          "https://info.arxiv.org/help/rss.html",
+          "https://info.arxiv.org/help/api/tou.html"
+        ]
+      },
+      "classification": "original_research",
+      "classificationEvidence": "https://rss.arxiv.org/atom/cs"
+    },
+    {
+      "id": "arxiv-math-qa-atom",
+      "name": "arXiv Quantum Algebra Atom",
+      "url": "https://rss.arxiv.org/atom/math.QA",
+      "kind": "feed",
+      "enabled": true,
+      "costCny": 0,
+      "credentials": "none",
+      "minIntervalMs": 60000,
+      "accessReview": {
+        "status": "allowed",
+        "reviewedOn": "2026-12-01",
+        "robots": "unavailable_tool",
+        "scope": "Explicit publisher RSS/Atom API terms permit metadata use; single connection and at least 3 seconds between all arXiv calls; no full-text redistribution.",
+        "evidence": [
+          "https://info.arxiv.org/help/rss.html",
+          "https://info.arxiv.org/help/api/tou.html"
+        ]
+      },
+      "classification": "original_research",
+      "classificationEvidence": "https://rss.arxiv.org/atom/math.QA"
+    },
+    {
+      "id": "alan-blog-feed",
+      "name": "Alan Blog RSS",
+      "url": "https://alan.chung-ma.com/blog/feed.xml",
+      "kind": "feed",
+      "enabled": true,
+      "credentials": "none",
+      "costCny": 0,
+      "minIntervalMs": 60000,
+      "classification": "creator_content",
+      "classificationEvidence": "https://alan.chung-ma.com/",
+      "accessReview": {
+        "status": "allowed",
+        "reviewedOn": "2026-12-01",
+        "robots": "unavailable_tool",
+        "scope": "Publisher-declared RSS found in previously captured page; bounded research, no linked full-text fetching.",
+        "evidence": [
+          "https://alan.chung-ma.com/blog/2025-phd-application-experience/"
+        ]
+      }
+    }
+  ]
+}

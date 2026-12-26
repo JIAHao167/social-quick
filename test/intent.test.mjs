@@ -5,9 +5,9 @@ import {
   topicPrior,
   aspects,
   evidenceValue,
-} from '../skills/social-quick/src/social-intent.mjs';
-import { choose, topics, recommend } from '../skills/social-quick/src/social-quick.mjs';
-import { reviewedTop } from '../skills/social-quick/src/social-quality.mjs';
+} from '../skills/information-discovery/src/social-intent.mjs';
+import { choose, topics, recommend } from '../skills/information-discovery/src/social-quick.mjs';
+import { reviewedTop } from '../skills/information-discovery/src/social-quality.mjs';
 const job = '数据分析师面试经验',
   paper = '文献综述写作方法',
   product = '人体工学椅长期使用体验';

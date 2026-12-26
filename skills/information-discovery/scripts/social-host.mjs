@@ -28,7 +28,7 @@ function render() {
   const label = { search: '站内检索', read: '原文与讨论', review: '宿主评价' };
   return (
     complete ??
-    `<!doctype html><meta charset=utf-8><title>Social Quick · 双站速读</title>
+    `<!doctype html><meta charset=utf-8><title>Information Discovery · 双站速读</title>
  <style>body{max-width:760px;margin:8vh auto;padding:20px;background:#fafaf5;color:#153c39;font:16px/1.65 system-ui}pre{white-space:pre-wrap;overflow-wrap:anywhere}textarea{width:100%;display:block;margin:18px 0;padding:10px}button{padding:10px 24px;background:#164e4a;color:white;border:none;border-radius:8px}</style>
  <h1>${label[step.type]} · ${events.length + 1}</h1>
  <p>仅本机 · 当前 GPT 宿主 · 不含账户凭据</p>

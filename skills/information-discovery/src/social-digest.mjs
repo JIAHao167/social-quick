@@ -1,0 +1,212 @@
+import {reviewResearch} from './discovery-research.mjs';
+import {createHash} from 'node:crypto';
+import {topics as browserPlan} from './social-quick.mjs';
+import {validateSourceUrl} from './source-url.mjs';
+import {validateDigestFeed} from './social-digest-feed.mjs';
+
+export const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+export function requireDigest(ok, reason) {
+  if (!ok) throw Object.assign(new Error(reason), {digestError:reason});
+}
+const fold = value => String(value ?? '').normalize('NFKC').toLowerCase().replace(/\s+/g,' ').trim();
+const clean = (s,n) => {
+  requireDigest(typeof s==='string' && s.trim() && s.length<=n && !/[\x00-\x1f\x7f]|https?:|(?:secret|token|cookie|password)\s*[:=]/i.test(s), 'invalid_text');
+  return s.trim();
+};
+const integer = (n,min,max) => {
+  requireDigest(Number.isInteger(n) && n>=min && n<=max, 'number_out_of_range');
+  return n;
+};
+function words(list, max=16) {
+  requireDigest(Array.isArray(list) && list.length<=max, 'invalid_list');
+  return [...new Set(list.map(x=>fold(clean(x,60))))];
+}
+
+export const browserWindowMs=30*60*1000;
+export function digestProfile(input) {
+  const allowed = 'title keywords requireAll exclude prefer kinds feeds academic browserTopic frequency runAt weekday at timezone limit maxAgeDays monthlyRequests'.split(' ');
+  requireDigest(input && Object.getPrototypeOf(input)===Object.prototype && Object.keys(input).every(k=>allowed.includes(k)), 'invalid_fields');
+  const {title,keywords,requireAll=[],exclude=[],prefer=[],academic=[],kinds=academic?.length?[]:['articles'],feeds=[],frequency='weekly',
+    weekday=1,at='09:00',timezone='Asia/Shanghai',limit=5,maxAgeDays=null,monthlyRequests=academic?.length ? (feeds?.length+academic.length)*32 : feeds?.length ? 32 : 0}=input;
+  const topics=words(keywords), required=words(requireAll), removed=words(exclude), selected=words(kinds,3);
+  requireDigest(topics.length && ![...topics,...required].some(t=>removed.includes(t)), 'check_keywords');
+  requireDigest(selected.every(k=>['articles','authors','opportunities'].includes(k)),'invalid_kind');
+  let routes;
+  try {routes=reviewResearch(academic);} catch {requireDigest(false,'invalid_academic_source');}
+  requireDigest(Array.isArray(feeds) && feeds.length+routes.length<=3 && (selected.length || feeds.length || routes.length), 'check_sources');
+  let approved;
+  try { approved=[...new Set(feeds.map(validateDigestFeed))]; } catch { requireDigest(false,'unapproved_feed'); }
+  requireDigest(!routes.some(r=>r.provider==='arxiv') || !approved.some(url=>new URL(url).hostname==='rss.arxiv.org'),'duplicate_arxiv_source');
+  const requests=approved.length+routes.length;
+  requireDigest(timezone==='Asia/Shanghai','invalid_schedule');
+  let schedule;
+  if (frequency==='once') {
+    const {runAt}=input;
+    requireDigest(Object.hasOwn(input,'browserTopic') && !Object.hasOwn(input,'weekday') && !Object.hasOwn(input,'at') &&
+      typeof runAt==='string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(runAt) &&
+      Number.isFinite(Date.parse(runAt)) && new Date(runAt).toISOString()===runAt,'invalid_schedule');
+    schedule={runAt};
+  } else {
+    requireDigest(!Object.hasOwn(input,'runAt') && ['weekly','daily'].includes(frequency) && typeof at==='string' &&
+      /^([01]\d|2[0-3]):[0-5]\d$/.test(at), 'invalid_schedule');
+    schedule={weekday:integer(weekday,1,7),at};
+  }
+  let browser={};
+  if (Object.hasOwn(input,'browserTopic')) {
+    const topic=clean(input.browserTopic,80);
+    requireDigest(!topic.startsWith('-') && selected.length===1 && selected[0]==='articles' && !requests,'invalid_browser_scope');
+    try {browserPlan(topic);} catch {requireDigest(false,'invalid_browser_topic');}
+    browser={browserTopic:topic};
+  }
+  return {...browser,title:clean(title,100),keywords:topics,requireAll:required,exclude:removed,prefer:words(prefer),
+    kinds:selected,feeds:approved,...(routes.length?{academic}:{}),frequency,...schedule,timezone,limit:integer(limit,1,10),
+    maxAgeDays:maxAgeDays===null ? null : integer(maxAgeDays,1,365),
+    monthlyRequests:integer(monthlyRequests,requests,requests ? 100 : 0)};
+}
+
+const dayMs=86400000, offset=28800000;
+export const localDay = now => new Date(now+offset).toISOString().slice(0,10);
+export function nextDigest(profile,now) {
+  if (profile.frequency==='once') return now<Date.parse(profile.runAt)+browserWindowMs?profile.runAt:null;
+  let when = Date.parse(localDay(now)+'T'+profile.at+':00+08:00');
+  if (when<=now) when+=dayMs;
+  if (profile.frequency==='weekly') {
+    const day = new Date(when+offset).getUTCDay() || 7;
+    when+=((profile.weekday-day+7)%7)*dayMs;
+  }
+  return new Date(when).toISOString();
+}
+
+export function digestURL(raw) {
+  const u=validateSourceUrl(raw);
+  requireDigest(u.protocol==='https:' && raw.length<=2048,'invalid_url');
+  if (!u.hash.startsWith('#/') && !u.hash.startsWith('#!')) u.hash='';
+  for (const key of [...u.searchParams.keys()]) {
+    if (/^(utm_.+|fbclid|gclid|spm|xsec_.*|share_id|share_source|source_from)$/i.test(key)) u.searchParams.delete(key);
+    else requireDigest(!/token|secret|cookie|password|auth|session|signatur|api[_-]?key/i.test(key),'unsafe_link');
+  }
+  if (/^(www\.)?xiaohongshu\.com$/.test(u.hostname) && /^\/(?:explore|discovery\/item)\/[\w-]+\/?$/.test(u.pathname)) {
+    u.hostname='www.xiaohongshu.com';
+    u.pathname=u.pathname.replace('/discovery/item/','/explore/').replace(/\/$/,'');
+    u.search='';
+  }
+  if (/^(www\.)?arxiv\.org$/.test(u.hostname)) u.pathname=u.pathname.replace(/\/+$/,'');
+  if (/^(www\.)?arxiv\.org$/.test(u.hostname) && /^\/(abs|pdf)\/\d{4}\.\d{4,5}(v\d+)?(\.pdf)?$/.test(u.pathname)) {
+    u.hostname='arxiv.org';
+    u.pathname=u.pathname.replace('/pdf/','/abs/').replace(/(v\d+)?(\.pdf)?$/,'');
+    u.search='';
+  }
+
+  if(u.hostname==='arxiv.org' && /^\/abs\/[a-z][a-z.-]*\/\d{7}v\d+$/.test(u.pathname))u.pathname=u.pathname.replace(/v\d+$/,'');
+  return u.href;
+}
+const timestamp = value => {
+  if (typeof value!=='string' || !/^\d{4}-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d))?$/.test(value) || !Number.isFinite(Date.parse(value)) ||
+      new Date(value.slice(0,10)).toISOString().slice(0,10)!==value.slice(0,10)) return null;
+  return Date.parse(value.length===10?value+'T00:00:00+08:00':value);
+};
+const textHit = (text,word) => {
+  // Avoid treating AI in "paid" or US in "campus" as a topic hit.
+  if (!/^[a-z0-9]+$/i.test(word)) return text.includes(word);
+  return new RegExp('(?:^|[^a-z0-9])'+word+'(?![a-z0-9])').test(text);
+};
+const coverageLabels={feed_summary_only:'订阅源摘要',feed_entry_only:'订阅源条目',title_only:'仅标题'};
+function version(item) {
+  const paper=item.url.match(/^https:\/\/(?:www\.)?arxiv\.org\/(?:abs|pdf)\/\d{4}\.\d{4,5}(v\d+)/)?.[1];
+  // Re-fetching, or a different review of the same excerpt, is not new evidence.
+  const content=item.kind==='feed' || item.kind==='opportunities' ? item.body : item.quote || item.body;
+  const fields=[fold(item.title),fold(content),item.deadline||null,paper||(item.academic?.version?'v'+item.academic.version:null)];
+  if(item.academic?.type==='release') fields.push(item.academic.prerelease);
+  return hash(fields);
+}
+
+// No retained personal profile. "seen" is a per-subscription delivery ledger.
+// All times are observation times unless a real publication time is available.
+export function selectDigest(profile,items,{now=Date.now(),mode='preview',nextAt=null,seen=new Map(),
+    hidden=new Set(),issues=[],success=true}={}) {
+  const counts={scanned:items.length,matched:0,duplicates:0,excluded:0,remaining:0};
+  const today=localDay(now), groups=new Map(), candidates=[];
+  let undated=0;
+  for (const item of items) {
+    let url;
+    try { url=digestURL(item.url); } catch { counts.excluded++; continue; }
+    if (!item.title?.trim() || hidden.has(url)) { counts.excluded++; continue; }
+    const observed=timestamp(item.capturedAt) ?? 0;
+    if (observed>now) { counts.excluded++; continue; }
+    const paper=item.academic?.type==='paper';
+    if(paper && !/^https:\/\/arxiv\.org\/abs\//.test(item.url)){counts.excluded++;continue;}
+    const old=groups.get(url);
+    if (old) {
+      counts.duplicates++;
+      const revision=paper && old.item.academic?.type==='paper'
+        ? (item.academic.version??0)-(old.item.academic.version??0) ||
+          (timestamp(item.academic.updatedAt)??0)-(timestamp(old.item.academic.updatedAt)??0) : 0;
+      if (revision<0 || (!revision && (observed<old.observed || (observed===old.observed && item.quality<=old.item.quality)))) continue;
+    }
+    const link=paper || /^https:\/\/(?:www\.)?arxiv\.org\/(?:abs|pdf)\/\d{4}\.\d{4,5}(v\d+)?(\.pdf)?\/?$/.test(item.url) ? item.url : url;
+    groups.set(url,{item:{...item,url:link},observed});
+  }
+  for (const [url,{item,observed}] of groups) {
+    const {title,body,quote,author,source,deadline}=item;
+    const heading=fold(title), text=fold([title,body,quote,author].join(' '));
+    const has=w=>textHit(text,w), hits=profile.keywords.filter(has), priority=profile.prefer.filter(has);
+    const published=timestamp(item.publishedAt);
+    const relevantDate=item.academic?.type==='paper' ? timestamp(item.academic.updatedAt)??published :
+      item.academic?.type==='repository' ? timestamp(item.academic.pushedAt)??published : published;
+    const age=relevantDate===null ? null : (now-relevantDate)/dayMs;
+    if (!hits.length || !profile.requireAll.every(has) || profile.exclude.some(has)) { counts.excluded++; continue; }
+    if (profile.maxAgeDays && age===null) undated++;
+    if (
+        (deadline && (timestamp(deadline)===null || deadline<today)) ||
+        (published!==null && published>now) || (age!==null && age<0) || (profile.maxAgeDays && (age===null || age>profile.maxAgeDays))) {
+      counts.excluded++; continue;
+    }
+    const fingerprint=version(item), history=seen.get(url);
+    if (history && (item.academic?.version && item.academic.version<(history.paperVersion??0) || history.versions.has(fingerprint) || !observed || history.last>=observed)) {
+      counts.duplicates++; continue;
+    }
+    const inTitle=hits.some(w=>textHit(heading,w));
+    const urgent=deadline && timestamp(deadline)-now<=7*dayMs;
+    const score=Math.min(hits.length,4)*3 + (inTitle?4:0) + (priority.length?3:0) +
+      Math.max(0,Math.min(1,Number(item.quality)||0))*3 + (quote?1:0) +
+      (age===null?0:Math.max(0,2-age/15)) + (urgent?2:0);
+    const why=[(inTitle?'标题与主题相符，':'')+'命中「'+hits.slice(0,4).join('、')+'」',
+      priority.length?'符合优先项「'+priority.slice(0,2).join('、')+'」':null,
+      urgent?'原公告截止日临近，请回官网核实':null,
+      quote?'附可核对的摘录':null].filter(Boolean).join('。')+'。';
+    const summary=(body || '').replace(/\s+/g,' ').trim();
+    candidates.push({item,key:url,score,fingerprint,observed,pick:{title,url:item.url,kind:item.kind,...(item.academic?{academic:item.academic}:{}),...(item.freshBrowser?{freshBrowser:true}:{}),author,source,
+      summary:summary.slice(0,240).toWellFormed()+(summary.length>240?'…':''),quote:quote||null,reason:why,
+      change:history?'updated':'first',deadline:deadline||null,publishedAt:published===null?null:item.publishedAt,
+      capturedAt:observed?item.capturedAt:null,coverage:coverageLabels[item.coverage]??item.coverage}});
+  }
+  candidates.sort((a,b)=>b.score-a.score || b.observed-a.observed || a.pick.url.localeCompare(b.pick.url));
+  const chosen=[], sources=new Set(), authors=new Set();
+  // In a narrow score band prefer a new publisher or author, never fill the
+  // quota with an excluded entry. Unselected entries stay eligible.
+  counts.matched=candidates.length;
+  const formats=new Set(candidates.map(c=>c.item.academic?.type).filter(Boolean));
+  while (candidates.length && chosen.length<profile.limit) {
+    // Reserve a slot per matching academic format when the limit allows it.
+    const needFormat=formats.size>0 && formats.size>=profile.limit-chosen.length;
+    let best=0, bestAdjusted=-Infinity;
+    for (const [idx,c] of candidates.entries()) {
+      if (needFormat && !formats.has(c.item.academic?.type)) continue;
+      if (c.score<bestAdjusted) break;
+      const {source,author}=c.item;
+      const adjusted=c.score-(sources.has(source)?1:0)-(author && authors.has(fold(author))?2:0);
+      if (adjusted>bestAdjusted) { best=idx; bestAdjusted=adjusted; }
+    }
+    const [entry]=candidates.splice(best,1);
+    chosen.push(entry);
+    formats.delete(entry.item.academic?.type);
+    sources.add(entry.item.source);
+    if(entry.item.author) authors.add(fold(entry.item.author));
+  }
+  counts.remaining=candidates.length;
+  const notes=undated?[undated+' 条匹配记录缺少可信日期，已按时间范围排除。']:[];
+  if (candidates.filter(c=>c.item.kind==='feed').length>300) issues=[...issues,'超过 300 条待选订阅源记录，只保留前 300 条供后续推荐。'];
+  const report={title:profile.title,asOf:new Date(now).toISOString(),timezone:profile.timezone,mode,
+    status:!success?'failed':issues.length?'partial':'ok',nextAt,counts,notes,issues:[...new Set(issues)],picks:chosen.map(c=>c.pick)};
+  return {report,chosen,backlog:candidates.filter(c=>c.item.kind==='feed').slice(0,300).map(c=>c.item)};
+}

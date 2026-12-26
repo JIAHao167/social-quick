@@ -5,9 +5,9 @@ import {
   contextMatch,
   validateReview,
   reviewedTop,
-} from '../skills/social-quick/src/social-quality.mjs';
-import { recommend, quickRun, quickHTML } from '../skills/social-quick/src/social-quick.mjs';
-import { previewNeeded, bindEvidence } from '../skills/social-quick/scripts/social-quick-browser.mjs';
+} from '../skills/information-discovery/src/social-quality.mjs';
+import { recommend, quickRun, quickHTML } from '../skills/information-discovery/src/social-quick.mjs';
+import { previewNeeded, bindEvidence } from '../skills/information-discovery/scripts/social-quick-browser.mjs';
 
 const us = '美国博士申请经验',
   plan = [{ keyword: us }],

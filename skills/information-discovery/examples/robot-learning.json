@@ -1,0 +1,28 @@
+{
+  "title": "机器人学习周报",
+  "keywords": ["robot learning","robot-learning","lerobot"],
+  "prefer": ["imitation learning","benchmark"],
+  "academic": [
+    {
+      "source": "arxiv",
+      "query": "robot learning",
+      "categories": [
+        "cs.RO"
+      ]
+    },
+    {
+      "source": "github",
+      "query": "robot learning"
+    },
+    {
+      "source": "github",
+      "repo": "huggingface/lerobot"
+    }
+  ],
+  "frequency": "weekly",
+  "weekday": 1,
+  "at": "09:00",
+  "maxAgeDays": 30,
+  "limit": 5,
+  "monthlyRequests": 18
+}
