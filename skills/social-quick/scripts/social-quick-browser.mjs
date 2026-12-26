@@ -1,10 +1,40 @@
-async function dispatchQuick(browser, ui, home, terms) {
+function previewNeeded(body, figures) {
+  return (
+    figures > 0 &&
+    (body.length < 180 ||
+      /(?:放在?|见|看|参考|请翻|详见|都在|写在|附在|列在)(?:第?[一二三四五六七八九0-9]+张)?(?:图|[pP]\d)|图(?:里|中|上|片里|片中|文里)|滑动查看/.test(
+        body,
+      ))
+  );
+}
+function bindEvidence(choices, request, packets) {
+  if (choices.length !== request.length) throw Error('wrong_batch');
+  return Array.from(choices, (item, i) => {
+    if (item === null) return null;
+    const a = packets[i],
+      v = request[i];
+    if (!Array.isArray(item)) throw Error('wrong_review');
+    const [, , , page, quote, reply] = item;
+    if (
+      !a ||
+      !v ||
+      a.url !== v.url ||
+      a.at !== v.at ||
+      (page ? !a.photos[page - 1] : !a.body.includes(quote)) ||
+      (reply && !a.texts[reply[0] - 1]?.includes(reply[2]))
+    )
+      throw Error('invalid quote ' + i);
+    return [v.url, v.at, item];
+  });
+}
+async function dispatchQuick(browser, ui, home, terms, review = false) {
   if (!/^http:\/\/127\.0\.0\.1:\d+\/$/.test(home)) throw Error('origin');
   const p = ui.playwright,
     tabs = [],
     lists = [],
     halt = new Set(),
-    history = [];
+    history = [],
+    packets = [];
   const visible = { visible: true },
     wait = async (l, ms = 3800) => l.waitFor({ state: 'visible', timeoutMs: ms });
   const state = async () => {
@@ -250,6 +280,59 @@ async function dispatchQuick(browser, ui, home, terms) {
     }
     return { texts, thread };
   }
+  async function inspect(t, url, n, out) {
+    const q = t.playwright,
+      close = q.locator('.preview-modal .close-icon-wrapper').filter(visible);
+    try {
+      await q
+        .locator('#noteContainer .media-container .swiper-slide-active img')
+        .first()
+        .click({ timeoutMs: 3800 });
+      const pager = q.locator('.preview-toolbar-pager-num'),
+        modal = q
+          .locator('.preview-modal img.preview-interactive,.preview-modal img.xhs-live-cover-img')
+          .filter(visible);
+      for (let j = 1; j <= Math.min(6, n); j++) {
+        await guard(t, url);
+        if (j > 1)
+          await q
+            .locator('.preview-toolbar-pager .popover-container')
+            .filter({ hasText: '下一张' })
+            .locator('span')
+            .first()
+            .click({ timeoutMs: 3300 });
+        if (n > 1) await wait(pager.filter({ hasText: new RegExp('^' + j + '/' + n + '$') }));
+        await wait(modal.first());
+        let good = 0;
+        for (let k = 0; k < 45; k++) {
+          let ok = await modal.evaluateAll((es) => {
+            if (es.length !== 1) return false;
+            let e = es[0],
+              r = e.getBoundingClientRect();
+            return (
+              e.naturalWidth > 0 &&
+              r.left >= -3 &&
+              r.top >= -3 &&
+              r.width > 0 &&
+              r.height > 0 &&
+              r.right <= innerWidth + 3 &&
+              r.bottom <= innerHeight + 3 &&
+              !e.closest('[class*="enter-active"],[class*="leave-active"]')
+            );
+          });
+          good = ok ? good + 1 : 0;
+          if (good >= 4) break;
+        }
+        if (good < 4) break;
+        out.push(await t.screenshot({}));
+      }
+    } finally {
+      if ((await close.count()) === 1) {
+        await close.click({ timeoutMs: 3000 });
+        await close.waitFor({ state: 'hidden', timeoutMs: 3000 });
+      }
+    }
+  }
   async function detail(pick) {
     const { route, position, kind, id, title, url } = pick,
       hit = lists[route]?.[position - 1];
@@ -286,12 +369,15 @@ async function dispatchQuick(browser, ui, home, terms) {
               : 'article .Post-RichTextContainer figure',
           )
           .count();
-      let result;
-      try {
-        result = await discussion(t, url, x);
-      } catch (e) {
+      const photos = [];
+      if (review && x && previewNeeded(body, figures))
+        await inspect(t, url, figures, photos).catch((e) => {
+          if (['blocked', 'mismatch'].includes(e.message)) throw e;
+        });
+      await guard(t, url);
+      const { texts, thread } = await discussion(t, url, x).catch((e) => {
         if (['blocked', 'mismatch'].includes(e.message)) throw e;
-        result = {
+        return {
           texts: [],
           thread: {
             pages: [0],
@@ -306,9 +392,10 @@ async function dispatchQuick(browser, ui, home, terms) {
             mediaOnly: 0,
           },
         };
-      }
-      const { texts, thread } = result;
+      });
       await guard(t, url);
+      const at = new Date().toISOString();
+      if (review) packets[history.length] = { body, texts, photos, url, title, at, figures };
       const tags = [
         /套[瓷磁]|导师|联系教授|联系老师|发邮件|cold email/i,
         /研究计划|proposal|\bRP\b/i,
@@ -318,7 +405,7 @@ async function dispatchQuick(browser, ui, home, terms) {
         /时间线|截止|\d+月|deadline/i,
         /录取|拒信|被拒|offer|录了/i,
         /科研|背景|实验室|论文|项目经历/i,
-        /我在|我是|我的|我申请|本人|我自己|我当时|我也|我觉得|我从|拿到|我被|亲身|我有/,
+        /我在|我是|我的|我申请|本人|我自己|我当时|我也|我觉得|我自己|我从|拿到|我被|亲身|我有/,
         /美国|北美|美博|美本|美研|🇺🇸/,
         /德国|赴德|留德|🇩🇪/,
         /扫码|私信我|付费|咨询服务|欢迎咨询|我们团队|我们可以|一对一|关注我|主页联系|加微/,
@@ -332,7 +419,7 @@ async function dispatchQuick(browser, ui, home, terms) {
       ).length;
       return {
         url,
-        observedAt: new Date().toISOString(),
+        observedAt: at,
         bodyChars: body.length,
         figures: x && !figures ? null : figures,
         tags,
@@ -378,6 +465,18 @@ async function dispatchQuick(browser, ui, home, terms) {
       ]);
       await send(result);
     }
+    if (step.step === 'review')
+      return {
+        packets,
+        history,
+        sizes: lists.map((a) => a.length),
+        request: step.request,
+        submit: async (choices) => {
+          const input = bindEvidence(choices, step.request, packets);
+          await send(input);
+          return step.step;
+        },
+      };
     if (step.step !== 'done') throw Error('incomplete');
     return {
       sizes: lists.map((a) => a.length),
@@ -388,4 +487,4 @@ async function dispatchQuick(browser, ui, home, terms) {
     await Promise.allSettled(tabs.map((t) => t.close()));
   }
 }
-export { dispatchQuick };
+export { dispatchQuick, previewNeeded, bindEvidence };

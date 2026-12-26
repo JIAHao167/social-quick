@@ -8,18 +8,20 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 // Only loopback traffic and a synthetic source. Neither site needs a login.
-test(
-  'a clean copy accepts task receipts, escapes markup and replays offline',
-  { timeout: 18000 },
-  async (t) => {
+for (const review of [false, true])
+  test(`clean install and offline replay, review=${review}`, { timeout: 18000 }, async (t) => {
     const dir = mkdtempSync(join(tmpdir(), 'social-quick-test-'));
     const install = join(dir, 'installed skill');
     cpSync(new URL('../skills/social-quick/', import.meta.url), install, { recursive: true });
     const script = (s) => join(install, 'scripts', s);
-    const child = spawn(process.execPath, [script('social-host.mjs'), '示例主题'], {
-      cwd: dir,
-      windowsHide: true,
-    });
+    const child = spawn(
+      process.execPath,
+      [script('social-host.mjs'), ...(review ? ['--review'] : []), '示例主题'],
+      {
+        cwd: dir,
+        windowsHide: true,
+      },
+    );
     const exited = once(child, 'exit');
     t.after(async () => {
       if (child.exitCode === null) {
@@ -33,7 +35,9 @@ test(
       origin = new URL(home).origin,
       folder = line.slice(home.length + 1);
     assert.equal(new URL(home).hostname, '127.0.0.1');
-    let form = await (await fetch(home)).text();
+    const formPage = await fetch(home);
+    assert.equal(formPage.headers.get('referrer-policy'), 'same-origin');
+    let form = await formPage.text();
     const submit = (data, source = origin) =>
       fetch(home, {
         method: 'POST',
@@ -49,9 +53,11 @@ test(
     assert.equal((await submit([])).status, 409);
     form = await page.text();
     assert.ok(form.includes('原文与讨论'));
-    const response = await submit({
+    // Use the server's search receipt as the synthetic clock across test processes.
+    const observedAt = JSON.parse(readFileSync(join(folder, 'step-1.json'), 'utf8')).at;
+    let response = await submit({
       url: 'https://zhuanlan.zhihu.com/p/123',
-      observedAt: new Date().toISOString(),
+      observedAt,
       bodyChars: 120,
       figures: 0,
       tags: [8],
@@ -69,7 +75,19 @@ test(
         mediaOnly: 0,
       },
     });
+    if (review) {
+      form = await response.text();
+      assert.ok(form.includes('宿主评价'));
+      response = await submit([
+        [
+          'https://zhuanlan.zhihu.com/p/123',
+          observedAt,
+          ['firsthand', 2, '示例依据', 0, '示例短句', null],
+        ],
+      ]);
+    }
     const html = await response.text();
+    if (review) assert.ok(html.includes('核对依据') && html.includes('示例短句'));
     assert.ok(!html.includes('<script>') && html.includes('&lt;script&gt;'));
     assert.match(html, /总量未知/);
     assert.equal((await exited)[0], 0);
@@ -81,5 +99,4 @@ test(
       }),
     );
     assert.deepEqual(checked.top, [[title, 'https://zhuanlan.zhihu.com/p/123']]);
-  },
-);
+  });

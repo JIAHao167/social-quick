@@ -1,5 +1,12 @@
+import { intentFor, topicPrior, hint, aspects, displayIntent } from './social-intent.mjs';
+import {
+  selectionBoost,
+  contextMatch,
+  needsImages,
+  reviewedTop,
+  validateReview,
+} from './social-quality.mjs';
 import { planFor, threadStatus, validCard, validateFacts } from './validation.mjs';
-
 export function topics(topic) {
   const input = topic.trim();
   const m = /^(美国|德国)\s*(?:和|与|、|，|,|\/)\s*(美国|德国)\s*(.+)$/.exec(input);
@@ -31,7 +38,8 @@ function matches(key, s) {
   );
   return [...grams].filter((g) => s.toLowerCase().includes(g)).length;
 }
-export function choose(plan, rows) {
+export function choose(plan, rows, limit = 16) {
+  if (!Number.isInteger(limit) || limit < 1 || limit > 16) throw Error('invalid_limit');
   if (!Array.isArray(rows) || rows.length !== plan.length) throw Error('wrong_routes');
   const seen = new Set(),
     selected = new Set(),
@@ -56,7 +64,8 @@ export function choose(plan, rows) {
       if (group.includes(key)) continue;
       group.push(key);
       seen.add(key);
-      const doc = phd.test(keyword),
+      const intent = intentFor(keyword),
+        doc = !intent && phd.test(keyword),
         g = geo(keyword),
         country = g?.test(title);
       if (
@@ -71,20 +80,31 @@ export function choose(plan, rows) {
         continue;
       if (g && !country && /德国|美国|北美|英国|澳洲|香港|🇺🇸|🇩🇪/.test(title)) continue;
       const overlap = matches(keyword, title);
-      const prior =
-        Math.min(4, overlap) +
-        3 * !!country +
-        2 * (doc && phd.test(title)) +
-        4 * /经历|经验分享|复盘|记录|总结|我的|亲历|全过程|DIY/i.test(title) +
-        2 * /面试|时间线|timeline|[二三]次|2[56]fall/i.test(title) -
-        3 * /中介|指南|必知|必看|攻略|建议|如何|怎么|稳妥|机构/.test(title);
-      if ((!doc && !overlap) || prior < 1) continue;
-      pool.push({ route: i, position: j + 1, kind, id, title, url: base[kind] + id, prior });
+      const prior = intent
+        ? topicPrior(keyword, title, intent)
+        : selectionBoost(keyword, title) +
+          Math.min(4, overlap) +
+          3 * !!country +
+          2 * (doc && phd.test(title)) +
+          4 * /经历|经验分享|复盘|记录|总结|我的|亲历|全过程|DIY/i.test(title) +
+          2 * /面试|时间线|timeline|[二三]次|2[56]fall/i.test(title) -
+          3 * /中介|指南|必知|必看|攻略|建议|如何|怎么|稳妥|机构/.test(title);
+      if ((!intent && !doc && !overlap) || prior < 1) continue;
+      pool.push({
+        ...(intent ? { intent } : {}),
+        route: i,
+        position: j + 1,
+        kind,
+        id,
+        title,
+        url: base[kind] + id,
+        prior,
+      });
     }
     pools.push(pool.sort((a, b) => b.prior - a.prior || a.position - b.position));
     lists.push(group);
   });
-  for (let k = 0; k < 16; k++) {
+  for (let k = 0; k < limit; k++) {
     const pool = pools[k % plan.length],
       a = pool.find((v) => !selected.has(v.url));
     if (a) {
@@ -93,7 +113,7 @@ export function choose(plan, rows) {
     }
   }
   for (const a of pools.flat().sort((a, b) => b.prior - a.prior)) {
-    if (picks.length >= 16) break;
+    if (picks.length >= limit) break;
     if (!selected.has(a.url)) {
       selected.add(a.url);
       picks.push(a);
@@ -131,7 +151,7 @@ const labels = [
   '录取或拒信',
   '科研背景',
 ];
-export function recommend(plan, picks, reads) {
+export function recommend(plan, picks, reads, legacy = false, version = 5) {
   const candidates = [],
     titles = new Set();
   reads.forEach((v, i) => {
@@ -139,29 +159,44 @@ export function recommend(plan, picks, reads) {
     const pick = picks[i],
       keyword = plan[pick.route].keyword,
       has = (k) => v.tags.includes(k),
-      doc = phd.test(keyword);
+      doc = !pick.intent && phd.test(keyword);
     const focus = geo(keyword),
       onTopic = !focus || focus.test(pick.title) || (keyword.includes('美国') ? has(9) : has(10));
     const norm = pick.title.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+    const contextual = !pick.intent && !legacy && contextMatch(keyword, pick.title, v);
+    if (!legacy && needsImages(v)) return;
     if (
       !norm ||
       !onTopic ||
-      (doc && !countryTitle(keyword, pick.title)) ||
+      (doc && !countryTitle(keyword, pick.title) && !contextual) ||
       titles.has(norm) ||
       (doc && ((!phd.test(pick.title) && !has(13)) || has(12)))
     )
       return;
     titles.add(norm);
-    const themes = doc ? v.tags.filter((k) => k < 8).map((k) => labels[k]) : [];
-    const value =
-      pick.prior +
-      Math.min(5, themes.length) * 2 +
-      Math.min(4, Math.floor(Math.log2(1 + v.bodyChars / 150))) +
-      4 * has(8) +
-      Math.min(3, v.commentSignals) -
-      4 * has(11) -
-      3 * (v.bodyChars < 100);
-    candidates.push({ ...pick, keyword, themes, promotion: has(11), personal: has(8), value, index: i });
+    const themes = pick.intent
+      ? aspects(pick.intent, pick.title, version)
+      : v.tags.filter((k) => k < 8).map((k) => labels[k]);
+    const value = pick.intent
+      ? pick.prior + 2 * has(8) + Math.min(3, Math.floor(v.bodyChars / 400)) - 5 * has(11)
+      : (contextual ? 3 : 0) +
+        pick.prior +
+        Math.min(5, themes.length) * 2 +
+        Math.min(4, Math.floor(Math.log2(1 + v.bodyChars / 150))) +
+        4 * has(8) +
+        Math.min(3, v.commentSignals) -
+        4 * has(11) -
+        3 * (v.bodyChars < 100);
+    candidates.push({
+      ...pick,
+      ...(contextual ? { contextual: true } : {}),
+      keyword,
+      themes,
+      promotion: has(11),
+      personal: has(8),
+      value,
+      index: i,
+    });
   });
   const result = [],
     uses = new Map();
@@ -175,19 +210,47 @@ export function recommend(plan, picks, reads) {
   }
   return result;
 }
-export async function quickRun(keys, { exchange }) {
+export async function quickRun(keys, { exchange, review = false, limit = 16 }) {
   const plan = keys.length === 1 ? topics(keys[0]) : planFor(keys);
   const began = new Date().toISOString();
-  const { picks, count, lists } = await exchange('search', plan, (input) => choose(plan, input));
+  const { picks, count, lists } = await exchange('search', plan, (input) => choose(plan, input, limit));
   const reads = [];
   for (const pick of picks) reads.push(await exchange('read', pick, (v) => acceptRead(pick, v, began)));
-  const recommendations = recommend(plan, picks, reads);
+  const baseline = recommend(plan, picks, reads);
+  const decisions =
+    review && reads.some((r) => !r.skip)
+      ? await exchange(
+          'review',
+          reads.map((r, i) =>
+            r.skip
+              ? null
+              : {
+                  url: r.url,
+                  at: r.observedAt,
+                  title: picks[i].title,
+                  keyword: plan[picks[i].route].keyword,
+                },
+          ),
+          (v) => validateReview(v, reads),
+        )
+      : null;
+  const recommendations = decisions ? reviewedTop(plan, picks, reads, decisions) : baseline;
   return {
     plan,
     uniqueCandidates: count,
     lists,
     recommendations,
-    session: { mode: 'quick_browser', began, finished: new Date().toISOString(), picks, reads },
+    ...(decisions ? { baseline } : {}),
+    session: {
+      mode: 'quick_browser',
+      version: 5,
+      limit,
+      decisions,
+      began,
+      finished: new Date().toISOString(),
+      picks,
+      reads,
+    },
   };
 }
 const esc = (s) =>
@@ -197,10 +260,10 @@ const esc = (s) =>
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;');
 export function readingPrompt(a) {
+  if (a.reason) return a.reason;
+  if (a.intent) return hint(a.intent);
   if (!phd.test(a.keyword))
-    return a.personal
-      ? '包含个人经历线索，建议核对具体场景和适用条件。'
-      : '标题匹配当前主题，可先确认正文的时间和适用范围。';
+    return a.personal ? '含个人经历线索，请核对适用场景。' : '建议先核对正文日期和适用条件。';
   const t = a.title;
   if (/三次|多次|二战/.test(t)) return '对比每轮申请，哪些准备发生了变化？';
   if (/面试/.test(t)) return '面试如何展示项目贡献，如何向导师提问？';
@@ -235,16 +298,18 @@ export function quickHTML(run) {
  p{margin:8px 0}strong{color:#92471b}summary{cursor:pointer}details{border-top:1px solid #dbe0da;padding-top:10px}
  </style><header><small>信息发现　/　双站速读　·　${esc(run.session.finished.slice(0, 10))}</small>
  <h1>${title}</h1>去重 ${run.uniqueCandidates} 条，尝试选读 ${picks.length} 篇，取得正文文字 ${rows.filter((r) => r.bodyChars).length} 篇，推荐 ${top.length} 篇。
- <p>按主题匹配、经历细节、讨论和来源多样性自动筛选。每篇附一条阅读提示。仅分析网页文字，图内信息未经核读。${run.replayed ? '本清单使用同一批实测数据按修订后的规则重新排序。' : ''}</p></header>
+ <p>${run.session.decisions ? 'GPT 根据原文、选读图页及可见评论复核。按经验、具体做法和讨论价值排序，未逐字核实全部图文。' : '网页文字快速筛选，未核读图片。正文过短、主要依靠图片的内容留待复核。'}${run.replayed ? '本清单使用同一批实测数据按修订后的规则重新排序。' : ''}</p></header>
  <ol>${top
    .map((a, i) => {
      const v = reads[a.index],
        t = v.thread,
        g = v.status.gap;
+     const evidence = run.session.decisions?.[a.index]?.[2];
      return (
        '<li><b>' +
        String(i + 1).padStart(2, '0') +
        '</b><div><small>' +
+       (a.intent ? esc(displayIntent(a.intent)) + ' · ' : '') +
        esc(a.keyword) +
        '　·　' +
        (a.kind === 'note' ? '小红书' : '知乎') +
@@ -255,6 +320,33 @@ export function quickHTML(run) {
        '</a><p>' +
        esc(readingPrompt(a)) +
        '</p>' +
+       (a.reason
+         ? '<small>' +
+           (a.personal ? '亲历' : '指南') +
+           ' · ' +
+           (a.page ? '引用图 ' + a.page + ' / ' + v.figures : '引用正文') +
+           '</small>'
+         : '') +
+       (evidence
+         ? '<details><summary>核对依据</summary><small>' +
+           (a.page ? '图 ' + a.page : '正文') +
+           ' · ' +
+           esc(evidence[4]) +
+           (evidence[5]
+             ? '<br>本次可见文字评论第 ' + evidence[5][0] + ' 条 · ' + esc(evidence[5][2])
+             : '') +
+           '</small></details>'
+         : '') +
+       (a.facets?.length ? '<p><small>' + esc(a.facets.join(' · ')) + '</small></p>' : '') +
+       (a.contextual ? '<small>正文有目的地线索，待确认。</small>' : '') +
+       (a.discussion
+         ? '<p><strong>' +
+           { correction: '评论纠错', caveat: '评论提醒', addition: '评论补充' }[a.discussion.kind] +
+           '</strong>　' +
+           esc(a.discussion.note) +
+           '</p>'
+         : '') +
+       '<br>' +
        (a.promotion ? '<strong>含推广信号，请交叉核实。</strong>' : '') +
        '<small>评论和回复 ' +
        t.pages.at(-1) +

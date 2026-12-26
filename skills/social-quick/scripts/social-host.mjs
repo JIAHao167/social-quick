@@ -4,9 +4,13 @@ import { mkdirSync, writeFileSync, mkdtempSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { quickRun, quickHTML } from '../src/social-quick.mjs';
 const keywords = process.argv.slice(2);
+const review = keywords[0] === '--review';
+if (review) keywords.shift();
+const limit = keywords[0]?.startsWith('--limit=') ? Number(keywords.shift().slice(8)) : 16;
+if (!Number.isInteger(limit) || limit < 1 || limit > 16) throw Error('invalid_limit');
 if (!keywords.length || keywords.includes('--help')) {
   console.log(
-    'Usage: node scripts/social-host.mjs "美国、德国博士申请经验"\nRun inside a browser-enabled Codex session. This process waits for the Skill driver.',
+    'Usage: node scripts/social-host.mjs [--review] [--limit=8] "美国、德国博士申请经验"\nRun inside a browser-enabled Codex session. This process waits for the Skill driver.',
   );
   process.exit(keywords.length ? 0 : 1);
 }
@@ -37,7 +41,7 @@ const server = createServer(async (req, res) => {
   const host = '127.0.0.1:' + server.address().port;
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   res.setHeader('Cache-Control', 'no-store');
-  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Referrer-Policy', 'same-origin');
   res.setHeader(
     'Content-Security-Policy',
     "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
@@ -76,7 +80,7 @@ const server = createServer(async (req, res) => {
       sequence: events.length + 1,
       type: step.type,
       at: new Date().toISOString(),
-      ...(step.type === 'read' ? { receipt: result } : {}),
+      ...(['read', 'review'].includes(step.type) ? { receipt: result } : {}),
     };
     save('step-' + event.sequence + '.json', JSON.stringify(event));
     events.push(event);
@@ -98,6 +102,8 @@ const timer = setTimeout(() => {
 }, 1800000);
 try {
   const run = await quickRun(keywords, {
+    limit,
+    review,
     exchange: (type, request, validate) =>
       new Promise((resolve, reject) => {
         step = { type, request, validate, resolve, reject, nonce: randomUUID() };

@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import { acceptRead, recommend, quickHTML } from '../src/social-quick.mjs';
 import { planFor } from '../src/validation.mjs';
 
+import { intentFor } from '../src/social-intent.mjs';
+import { reviewedTop } from '../src/social-quality.mjs';
 const file = process.argv[2],
   dir = dirname(file),
   read = (f) => JSON.parse(readFileSync(f, 'utf8'));
@@ -17,7 +19,19 @@ assert.equal(new Set(lists.flat()).size, raw.uniqueCandidates);
 assert.ok(picks.length <= 16);
 assert.equal(picks.length, reads.length);
 assert.equal(new Set(picks.map((v) => v.url)).size, picks.length);
-assert.equal(events.length, reads.length + 1);
+const reviewed = session.decisions != null;
+if (reviewed) assert.ok([3, 4, 5].includes(session.version));
+if ([4, 5].includes(session.version)) {
+  assert.ok(
+    Number.isInteger(session.limit) &&
+      session.limit >= 1 &&
+      session.limit <= 16 &&
+      picks.length <= session.limit,
+  );
+  assert.ok(Object.hasOwn(session, 'decisions'));
+}
+if (session.version === 3) assert.ok(Object.hasOwn(session, 'decisions'));
+assert.equal(events.length, reads.length + 1 + Number(reviewed));
 for (const [i, e] of events.entries()) {
   assert.equal(e.sequence, i + 1);
   assert.deepEqual(e, read(join(dir, 'step-' + e.sequence + '.json')));
@@ -28,10 +42,16 @@ for (const [i, e] of events.entries()) {
     assert.deepEqual(e.lists, lists);
     continue;
   }
+  if (reviewed && i === events.length - 1) {
+    assert.equal(e.type, 'review');
+    assert.deepEqual(e.receipt, session.decisions);
+    continue;
+  }
   assert.equal(e.type, 'read');
   const v = reads[i - 1],
     a = picks[i - 1],
     x = plan[a.route].platform === 'xiaohongshu';
+  if ([4, 5].includes(session.version)) assert.equal(a.intent ?? null, intentFor(plan[a.route].keyword));
   assert.equal(a.kind, x ? 'note' : 'article');
   assert.ok((x ? /^[a-f0-9]{24}$/ : /^[1-9]\d{0,20}$/).test(a.id));
   assert.equal(
@@ -44,7 +64,15 @@ for (const [i, e] of events.entries()) {
   assert.deepEqual(acceptRead(a, fields, began), v);
   if (!v.skip) assert.ok(v.observedAt <= e.at);
 }
-const recommendations = recommend(plan, picks, reads);
+const baseline = recommend(
+  plan,
+  picks,
+  reads,
+  ![3, 4, 5].includes(session.version) && !process.argv.includes('--rerank'),
+  session.version,
+);
+if (reviewed) assert.deepEqual(baseline, raw.baseline);
+const recommendations = reviewed ? reviewedTop(plan, picks, reads, session.decisions) : baseline;
 const rerank = process.argv.includes('--rerank');
 if (!rerank) assert.deepEqual(recommendations, raw.recommendations);
 else {
